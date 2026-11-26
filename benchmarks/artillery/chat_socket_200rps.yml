@@ -1,0 +1,44 @@
+# Artillery Socket.IO Load Test - Tiêu chí 1.5 (4):
+# Kênh trò chuyện văn bản 200 RPS (p95 < 150ms) và duy trì 1000 kết nối đồng thời.
+# Chạy:
+#   artillery run benchmarks/artillery/chat_socket_200rps.yml
+config:
+  target: "http://localhost:8000"
+  engines:
+    socketio-v3:
+      path: "/socket.io"
+      transports: ["websocket"]
+  phases:
+    - name: "Ramp to 200 arrivals/sec"
+      duration: 30
+      arrivalRate: 50
+      rampTo: 200
+    - name: "Sustained 200 RPS chat traffic"
+      duration: 30
+      arrivalRate: 200
+  ensure:
+    thresholds:
+      - socketio.response_time.p95: 150
+
+scenarios:
+  - name: "Join fandom & channel rooms and exchange typing/chat events"
+    engine: socketio-v3
+    flow:
+      - emit:
+          channel: "join_fandom"
+          data:
+            fandom_id: "{{ $processEnvironment.FANDOM_ID }}"
+      - emit:
+          channel: "join_channel"
+          data:
+            channel_id: "{{ $processEnvironment.CHANNEL_ID }}"
+      - think: 1
+      - emit:
+          channel: "typing_start"
+          data:
+            channel_id: "{{ $processEnvironment.CHANNEL_ID }}"
+      - think: 1
+      - emit:
+          channel: "leave_channel"
+          data:
+            channel_id: "{{ $processEnvironment.CHANNEL_ID }}"

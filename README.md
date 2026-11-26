@@ -1,46 +1,89 @@
-# FanSpace (Hệ sinh thái Mạng xã hội Fandom & Giao tiếp Thời gian thực)
+# FanSpace — Nền tảng Mạng xã hội Hội nhóm Chuyên biệt cho Creator
 
-> **Bản mẫu Nghiên cứu Khoa học**: Nền tảng Fandom với Kiến trúc Modular Monolith tối ưu hóa hiệu năng/chi phí ($\text{Concurrency-per-Dollar}$), hỗ trợ tải lớn (10,000 CCU) trên môi trường Heroku.
-
----
-
-## 🌟 Tính năng Cốt lõi
-- **Không gian Fandom Biệt lập**: Quản trị độc lập, phân loại chủ đề, mã mời và xét duyệt gia nhập.
-- **Trang Khám phá Công khai (Public Directory)**: Giao diện duyệt Fandom tương tự YouTube.
-- **Hệ thống Phân quyền Bitmask RBAC ($O(1)$)**: Phân cấp vai trò (Role Hierarchy), bộ 3 Preset Mod và tùy biến quyền hạn.
-- **Kênh Chat Thời gian thực & Write-Behind Buffer**: Socket.IO kết hợp Redis Pub/Sub, hàng đợi Redis Stream gom batch 100 tin ghi vào PostgreSQL (giảm 95% IOPS).
-- **Phòng Voice Chat LiveKit WebRTC**: Chế độ Open Mic và Khán đài (Stage Room với hàng đợi Giơ tay trên Redis Sorted Set).
-- **Hệ thống Hội viên & Thanh toán Reader App**: Gói Role Membership 1–4 mốc, ví tiền ảo với Pessimistic Lock (`SELECT FOR UPDATE`), liên kết VietQR PayOS Sandbox mở trình duyệt ngoài.
+Nền tảng cộng đồng đa phương thức hỗ trợ nhà sáng tạo nội dung (Creator) xây dựng không gian sinh hoạt mang bản sắc riêng, tự động hóa phân cấp đặc quyền qua mô hình Bitmask RBAC trên Redis và tích hợp thanh toán gói hội viên cùng ủng hộ trực tiếp qua SePay Sandbox.
 
 ---
 
-## 🛠 Tech Stack
-- **Backend**: Python 3.12+, FastAPI (Async ASGI), Socket.IO, SQLAlchemy 2.0 (asyncpg), Alembic, Pydantic v2, orjson.
-- **Frontend**: Flutter (Impeller Engine), flutter_bloc / Riverpod, livekit_client, socket_io_client.
-- **Database & Cache**: PostgreSQL 16, Redis 7 (Pub/Sub & Write-Behind Buffer).
-- **DevOps**: Docker Compose, Heroku Multi-Dyno (Dual-Profile: Demo $15/mo vs Benchmark theo giờ).
+## Tính năng chính
+
+- **Xác thực & Quản lý phiên (`FR-01`, `FR-03`)**: Đăng ký/đăng nhập qua Email + OTP 6 chữ số hoặc Google OAuth2, hỗ trợ liên kết tài khoản, mật khẩu băm `Argon2id`, JWT `HS256` kèm cơ chế xoay vòng Refresh Token và 1 phiên hoạt động trên mỗi nền tảng.
+- **Khám phá & Quản trị Fandom (`FR-02`, `FR-04`, `FR-06`, `FR-07`)**: Trang khám phá công khai hỗ trợ tìm kiếm tiếng Việt không dấu (`unaccent` + `pg_trgm`), lọc danh mục, sắp xếp, quản lý hồ sơ, nội quy, mã mời và xét duyệt gia nhập.
+- **Phân quyền Bitmask RBAC trên Redis (`FR-08`)**: Hệ thống phân quyền 16-bit chống leo thang thứ bậc, 3 mẫu điều hành viên chuẩn (`CO_HOST`, `CHAT_MODERATOR`, `VOICE_MODERATOR`), lưu cache bitmask trên Redis (`rbac:perm:{fandom_id}:{user_id}`) cho phép kiểm tra quyền $O(1)$ không truy vấn cơ sở dữ liệu khi cache hit và cập nhật tức thời dưới 1 giây.
+- **Giao tiếp thời gian thực & Phòng thoại Agora (`FR-05`, `FR-10`, `FR-11`)**: Kênh thông báo một chiều, kênh thảo luận văn bản (Socket.IO, làm chậm nhịp chat `slowmode` trên Redis, biểu tượng cảm xúc/sticker độc quyền theo cấp hội viên) và phòng thoại trực tiếp qua **Agora RTC** (`OPEN_MIC` và `STAGE_ROOM` giơ tay phát biểu).
+- **Kinh doanh Gói hội viên, Ủng hộ trực tiếp & Đối soát SePay 3 bên (`FR-09`)**:
+  - Thiết lập tối đa 4 cấp gói hội viên (`2.000` – `100.000.000` VNĐ) và luồng **Ủng hộ trực tiếp (Direct Donation)** kèm thông báo vinh danh thời gian thực trong phòng giao lưu.
+  - Đối soát 3 bên (Sản phẩm – Đơn hàng – Giao dịch) qua VietQR & Webhook SePay chế độ thử nghiệm (`HMAC-SHA256`, chống trùng lặp idempotency, khóa bi quan PostgreSQL `FOR UPDATE`, ân hạn 5 phút và đối soát thủ công).
+  - Bảng xếp hạng vinh danh 2 tab (Tổng chi tiêu & Chuỗi gia hạn `streak`) được cache trên Redis (Sorted Set + Snapshot) và đồng bộ thời gian thực qua Socket.IO.
 
 ---
 
-## 🚀 Khởi chạy Môi trường Local
+## Công nghệ sử dụng
 
-### 1. Khởi động CSDL & Cache bằng Docker
+- **Backend**: Python 3.12+, FastAPI (ASGI), python-socketio, SQLAlchemy 2.0 (`asyncpg`), Pydantic v2, Argon2id.
+- **Frontend**: Flutter (Web / đa nền tảng), Provider, Dio, Agora Web SDK Bridge.
+- **Cơ sở dữ liệu & Bộ nhớ đệm**: PostgreSQL 16 (`unaccent`, `pg_trgm`), Redis 7 (RBAC Bitmask Cache, Leaderboard Sorted Sets, OTP, Rate Limiter, Slowmode, trạng thái phòng thoại).
+- **Dịch vụ tích hợp**: Cloudinary (lưu trữ ảnh/video), Agora RTC (âm thanh trực tiếp), SePay Sandbox (VietQR & Webhook đối soát), Google OAuth2.
+- **Kiểm thử & Triển khai**: `pytest`, `K6`, `Artillery`, Docker Compose, Heroku.
+
+---
+
+## Yêu cầu môi trường & Cài đặt
+
+### 1. Khởi động PostgreSQL và Redis bằng Docker Compose
 ```bash
 docker compose up -d
 ```
 
-### 2. Khởi chạy Backend API
+### 2. Cấu hình và chạy Backend
 ```bash
 cd backend
+cp .env.example .env
+# Điền các giá trị cấu hình cần thiết trong .env (không commit file .env)
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
-Truy cập tài liệu API tự động tại: `http://localhost:8000/docs` hoặc kiểm tra trạng thái tại: `http://localhost:8000/health`.
+- Tài liệu API tương tác (Swagger UI): `http://localhost:8000/docs`
+- Kiểm tra trạng thái dịch vụ: `http://localhost:8000/health`
 
-### 3. Khởi chạy Frontend Flutter
+### 3. Biến môi trường bắt buộc (trong `backend/.env`)
+- `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `FRONTEND_URL`
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`
+- `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
+- `SEPAY_WEBHOOK_SECRET`, `SEPAY_SANDBOX_API_KEY`, `SEPAY_SANDBOX_BASE_URL`
+- `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`
+
+### 4. Khởi chạy Frontend Flutter (Web)
 ```bash
 cd frontend
-flutter run
+flutter pub get
+flutter run -d chrome --web-port=3000
+```
+
+---
+
+## Chạy bộ kiểm thử và đo hiệu năng
+
+### Kiểm thử tự động Backend (`pytest`)
+```bash
+cd backend
+.venv/bin/pytest tests/unit -q
+.venv/bin/pytest tests/integration -q
+```
+
+### Kiểm thử tải & độ trễ (`K6` và `Artillery`)
+```bash
+# 1. API không gian cộng đồng 200 RPS (p95 < 200ms)
+BASE_URL=http://localhost:8000 k6 run benchmarks/k6/api_200rps.js
+
+# 2. 1000 VU kiểm tra phân quyền bitmask trên Redis (< 1s)
+BASE_URL=http://localhost:8000 FANDOM_ID=<id> MEMBER_TOKEN=<jwt> k6 run benchmarks/k6/rbac_1000vu.js
+
+# 3. Độ trễ bảng xếp hạng vinh danh 200 RPS (p95 < 500ms)
+BASE_URL=http://localhost:8000 FANDOM_ID=<id> k6 run benchmarks/k6/sepay_leaderboard_latency.js
+
+# 4. Socket.IO kênh trò chuyện văn bản 200 RPS (p95 < 150ms)
+FANDOM_ID=<id> CHANNEL_ID=<id> artillery run benchmarks/artillery/chat_socket_200rps.yml
 ```
