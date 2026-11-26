@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.modules.billing.schemas import (
+    DonationHonorOut,
+    DonationOrderCreate,
     FandomBankAccountOut,
     FandomBankAccountUpsert,
     FandomLeaderboardOut,
@@ -183,6 +185,45 @@ async def create_payment_order(
         identifier=identifier,
         current_user=current_user,
         data=data,
+    )
+
+
+@billing_router.post(
+    "/fandoms/{identifier}/donations/orders",
+    response_model=PaymentOrderOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Tạo đơn ủng hộ trực tiếp (Direct Donation) kèm mã VietQR SePay",
+)
+async def create_direct_donation_order(
+    identifier: str,
+    data: DonationOrderCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Creates a direct donation order to the Fandom Creator with SePay VietQR checkout."""
+    return await BillingService.create_donation_order(
+        db=db,
+        identifier=identifier,
+        current_user=current_user,
+        data=data,
+    )
+
+
+@billing_router.get(
+    "/fandoms/{identifier}/donations/recent",
+    response_model=list[DonationHonorOut],
+    summary="Lấy danh sách các lượt ủng hộ trực tiếp được vinh danh gần đây",
+)
+async def list_recent_fandom_donations(
+    identifier: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns recent completed direct donations for displaying honor alerts in rooms."""
+    return await BillingService.list_recent_donations(
+        db=db,
+        identifier=identifier,
+        limit=limit,
     )
 
 

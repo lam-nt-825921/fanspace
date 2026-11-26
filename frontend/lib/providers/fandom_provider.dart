@@ -840,6 +840,56 @@ class FandomProvider extends ChangeNotifier {
     }
   }
 
+  Future<Map<String, dynamic>> createDirectDonationOrder({
+    required String identifier,
+    required int amountVnd,
+    String? donationMessage,
+    String? targetChannelId,
+  }) async {
+    try {
+      final response = await _apiClient.dio.post(
+        '/api/v1/fandoms/$identifier/donations/orders',
+        data: {
+          'amount_vnd': amountVnd,
+          if (donationMessage != null && donationMessage.trim().isNotEmpty)
+            'donation_message': donationMessage.trim(),
+          if (targetChannelId != null && targetChannelId.isNotEmpty)
+            'target_channel_id': targetChannelId,
+        },
+      );
+      return {
+        'success': true,
+        'order': PaymentOrderModel.fromJson(response.data),
+      };
+    } on DioException catch (e) {
+      final detail =
+          e.response?.data?['detail'] ?? 'Không thể tạo đơn ủng hộ trực tiếp.';
+      return {'success': false, 'error': detail.toString()};
+    } catch (e) {
+      return {'success': false, 'error': 'Lỗi kết nối: $e'};
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> fetchRecentDonations(
+    String identifier, {
+    int limit = 10,
+  }) async {
+    try {
+      final response = await _apiClient.dio.get(
+        '/api/v1/fandoms/$identifier/donations/recent',
+        queryParameters: {'limit': limit},
+      );
+      if (response.data is List) {
+        return (response.data as List)
+            .whereType<Map<String, dynamic>>()
+            .toList();
+      }
+      return const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<PaymentOrderModel?> fetchPaymentOrder(String orderCode) async {
     try {
       final response = await _apiClient.dio.get('/api/v1/orders/$orderCode');

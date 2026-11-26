@@ -191,6 +191,19 @@ async def init_db() -> None:
         await conn.execute(
             text("ALTER TABLE fandom_bank_accounts ADD COLUMN IF NOT EXISTS activation_note TEXT NULL;")
         )
+        # Direct Donation columns on payment_orders
+        await conn.execute(
+            text("ALTER TABLE payment_orders ALTER COLUMN role_id DROP NOT NULL;")
+        )
+        await conn.execute(
+            text("ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS order_type VARCHAR(20) DEFAULT 'MEMBERSHIP' NOT NULL;")
+        )
+        await conn.execute(
+            text("ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS donation_message VARCHAR(250) NULL;")
+        )
+        await conn.execute(
+            text("ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS target_channel_id UUID NULL;")
+        )
 
 
 

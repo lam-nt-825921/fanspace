@@ -107,11 +107,21 @@ class PaymentOrder(Base):
         index=True,
         nullable=False,
     )
-    role_id: Mapped[uuid.UUID] = mapped_column(
+    role_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("roles.id", ondelete="CASCADE"),
         index=True,
-        nullable=False,
+        nullable=True,
+    )
+    order_type: Mapped[str] = mapped_column(
+        String(20), default="MEMBERSHIP", index=True, nullable=False
+    )  # MEMBERSHIP | DONATION
+    donation_message: Mapped[str | None] = mapped_column(String(250), nullable=True)
+    target_channel_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("channels.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
     )
     role_name_snapshot: Mapped[str] = mapped_column(String(100), nullable=False)
     amount_vnd: Mapped[int] = mapped_column(BigInteger, nullable=False)

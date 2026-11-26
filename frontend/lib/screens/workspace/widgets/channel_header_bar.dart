@@ -13,6 +13,7 @@ class ChannelHeaderBar extends StatelessWidget {
   final VoidCallback onOpenPinnedMessages;
   final VoidCallback onEditChannel;
   final VoidCallback onDeleteChannel;
+  final VoidCallback? onDonate;
 
   const ChannelHeaderBar({
     super.key,
@@ -21,6 +22,7 @@ class ChannelHeaderBar extends StatelessWidget {
     required this.onOpenPinnedMessages,
     required this.onEditChannel,
     required this.onDeleteChannel,
+    this.onDonate,
   });
 
   @override
@@ -199,6 +201,32 @@ class ChannelHeaderBar extends StatelessWidget {
               ),
               onPressed: onOpenPinnedMessages,
             ),
+          if (onDonate != null) ...[
+            TextButton.icon(
+              onPressed: onDonate,
+              icon: const Icon(
+                Icons.volunteer_activism_rounded,
+                size: 16,
+                color: Colors.amber,
+              ),
+              label: const Text(
+                'Ủng hộ',
+                style: TextStyle(
+                  color: Colors.amber,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                backgroundColor: Colors.amber.withValues(alpha: 0.14),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
           const ThemeToggleButton(compact: true),
           if (canManage)
             PopupMenuButton<String>(

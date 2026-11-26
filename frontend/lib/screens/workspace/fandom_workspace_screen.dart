@@ -18,6 +18,7 @@ import '../../providers/fandom_provider.dart';
 import '../../widgets/theme/theme_toggle_button.dart';
 import 'dialogs/channel_form_dialog.dart';
 import 'dialogs/delete_fandom_confirm_dialog.dart';
+import 'dialogs/direct_donation_dialog.dart';
 import 'dialogs/edit_message_dialog.dart';
 import 'dialogs/membership_tiers_dialog.dart';
 import 'dialogs/pinned_messages_dialog.dart';
@@ -920,6 +921,21 @@ class _FandomWorkspaceScreenState extends State<FandomWorkspaceScreen> {
     }
   }
 
+  Future<void> _openDirectDonationDialog(ChannelModel channel) async {
+    final fandomName = _fandom?.name ?? 'Fandom';
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => DirectDonationDialog(
+        fandomIdentifier: widget.slug,
+        fandomName: fandomName,
+        targetChannelId: channel.id,
+      ),
+    );
+    if (mounted && channel.type == 'TEXT') {
+      _pollLatestMessages(channel.id);
+    }
+  }
+
   Widget _buildChannelView(ChannelModel channel) {
     final canManage =
         channel.canManageChannel || (_channelsData?.canManageChannels ?? false);
@@ -933,6 +949,7 @@ class _FandomWorkspaceScreenState extends State<FandomWorkspaceScreen> {
           onEditChannel: () =>
               _showCreateOrEditChannelDialog(existing: channel),
           onDeleteChannel: () => _confirmDeleteChannel(channel),
+          onDonate: () => _openDirectDonationDialog(channel),
         ),
         Expanded(
           child: channel.type == 'VOICE'

@@ -128,6 +128,41 @@ class PaymentOrderCreate(BaseModel):
     role_id: uuid.UUID = Field(..., description="ID của gói Membership Tier cần mua")
 
 
+class DonationOrderCreate(BaseModel):
+    """Payload for creating a direct donation order to the Fandom Creator via SePay."""
+
+    amount_vnd: int = Field(
+        ...,
+        ge=2000,
+        le=100_000_000,
+        description="Số tiền ủng hộ trực tiếp bằng VNĐ (2.000đ – 100.000.000đ)",
+    )
+    donation_message: str | None = Field(
+        default=None,
+        max_length=250,
+        description="Lời nhắn vinh danh hiển thị trong phòng giao lưu",
+    )
+    target_channel_id: uuid.UUID | None = Field(
+        default=None,
+        description="ID kênh chat hoặc phòng thoại nơi hiển thị thông báo vinh danh",
+    )
+
+
+class DonationHonorOut(BaseModel):
+    """Real-time honor notification record for a completed direct donation."""
+
+    order_code: str
+    fandom_id: uuid.UUID
+    user_id: uuid.UUID
+    username: str
+    display_name: str
+    avatar_url: str | None = None
+    amount_vnd: int
+    donation_message: str | None = None
+    target_channel_id: uuid.UUID | None = None
+    paid_at: datetime
+
+
 class PaymentTransactionOut(BaseModel):
     """Audit Trail record of a bank transaction processed from SePay."""
 
@@ -157,10 +192,13 @@ class PaymentOrderOut(BaseModel):
 
     id: uuid.UUID
     order_code: str
+    order_type: str = "MEMBERSHIP"
     user_id: uuid.UUID
     fandom_id: uuid.UUID
-    role_id: uuid.UUID
+    role_id: uuid.UUID | None = None
     role_name: str
+    donation_message: str | None = None
+    target_channel_id: uuid.UUID | None = None
     amount_vnd: int
     paid_amount_vnd: int
     remaining_amount_vnd: int
