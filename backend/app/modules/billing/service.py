@@ -36,6 +36,8 @@ from app.modules.billing.reconciliation import (
     verify_sepay_webhook_signature,
 )
 from app.modules.billing.schemas import (
+    DonationHonorOut,
+    DonationOrderCreate,
     FandomBankAccountOut,
     FandomBankAccountUpsert,
     FandomLeaderboardOut,
@@ -510,6 +512,216 @@ class BillingService:
         return serialize_order_out(order, transactions=[])
 
     @staticmethod
+    async def create_donation_order(
+        db: AsyncSession,
+        identifier: str,
+        current_user: User,
+        data: DonationOrderCreate,
+    ) -> PaymentOrderOut:
+        """Creates a direct donation `PaymentOrder` with SePay VietQR checkout."""
+        fandom = await FandomService._resolve_fandom(db, identifier)
+        await BillingService._require_active_member(db, fandom, current_user.id)
+
+        bank_res = await db.execute(
+            select(FandomBankAccount).where(FandomBankAccount.fandom_id == fandom.id)
+        )
+        bank_acc = bank_res.scalar_one_or_none()
+        if bank_acc is None or not bank_acc.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Fandom chưa liên kết hoặc đã tắt tài khoản ngân hàng nhận ủng hộ.",
+            )
+
+        target_channel_id = data.target_channel_id
+        if target_channel_id is not None:
+            from app.modules.chat.models import Channel
+
+            ch_res = await db.execute(
+                select(Channel.id).where(
+                    Channel.id == target_channel_id,
+                    Channel.fandom_id == fandom.id,
+                )
+            )
+            if ch_res.scalar_one_or_none() is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Không tìm thấy kênh giao lưu mục tiêu trong Fandom này.",
+                )
+
+        order_code = await BillingService._generate_unique_order_code(db)
+        now = datetime.now(timezone.utc)
+        amount_vnd = int(data.amount_vnd)
+        clean_message = data.donation_message.strip() if data.donation_message else None
+
+        order = PaymentOrder(
+            order_code=order_code,
+            order_type="DONATION",
+            user_id=current_user.id,
+            fandom_id=fandom.id,
+            role_id=None,
+            role_name_snapshot="Ủng hộ trực tiếp Creator",
+            donation_message=clean_message,
+            target_channel_id=target_channel_id,
+            amount_vnd=amount_vnd,
+            paid_amount_vnd=0,
+            duration_days=0,
+            bank_code=bank_acc.bank_code,
+            account_number=bank_acc.account_number,
+            account_name=bank_acc.account_name,
+            qr_url=build_sepay_qr_url(
+                bank_acc.bank_code, bank_acc.account_number, amount_vnd, order_code
+            ),
+            status="PENDING",
+            expires_at=now + timedelta(minutes=settings.SEPAY_ORDER_TTL_MINUTES),
+        )
+        db.add(order)
+        await db.commit()
+        await db.refresh(order)
+        return serialize_order_out(order, transactions=[])
+
+    @staticmethod
+    async def list_recent_donations(
+        db: AsyncSession,
+        identifier: str,
+        limit: int = 20,
+    ) -> list[DonationHonorOut]:
+        """Returns recent paid direct donations for displaying real-time honor alerts."""
+        fandom = await FandomService._resolve_fandom(db, identifier)
+        res = await db.execute(
+            select(PaymentOrder, User)
+            .join(User, User.id == PaymentOrder.user_id)
+            .where(
+                PaymentOrder.fandom_id == fandom.id,
+                PaymentOrder.order_type == "DONATION",
+                PaymentOrder.status.in_(("PAID", "OVERPAID")),
+            )
+            .order_by(PaymentOrder.paid_at.desc(), PaymentOrder.created_at.desc())
+            .limit(max(1, min(limit, 100)))
+        )
+        items: list[DonationHonorOut] = []
+        for order, user in res.all():
+            items.append(
+                DonationHonorOut(
+                    order_code=order.order_code,
+                    fandom_id=order.fandom_id,
+                    user_id=user.id,
+                    username=user.username,
+                    display_name=user.display_name,
+                    avatar_url=user.avatar_url,
+                    amount_vnd=int(order.paid_amount_vnd or order.amount_vnd),
+                    donation_message=order.donation_message,
+                    target_channel_id=order.target_channel_id,
+                    paid_at=order.paid_at or order.created_at,
+                )
+            )
+        return items
+
+    @staticmethod
+    async def _honor_direct_donation_realtime(
+        db: AsyncSession,
+        order: PaymentOrder,
+        webhook_received_at_ms: int,
+    ) -> None:
+        """Persists a highlight message in chat and emits `donation_honored` over Socket.IO."""
+        try:
+            from app.main import sio
+            from app.modules.chat.models import Channel, Message
+
+            donor_res = await db.execute(select(User).where(User.id == order.user_id))
+            donor = donor_res.scalar_one_or_none()
+            donor_name = donor.display_name if donor else "Thành viên"
+            donor_username = donor.username if donor else "member"
+            donor_avatar = donor.avatar_url if donor else None
+            amount_vnd = int(order.paid_amount_vnd or order.amount_vnd)
+            formatted_amount = f"{amount_vnd:,}".replace(",", ".")
+            msg_suffix = f" — \"{order.donation_message}\"" if order.donation_message else ""
+            honor_text = (
+                f"🎉 [Vinh danh ủng hộ] {donor_name} vừa ủng hộ trực tiếp "
+                f"{formatted_amount}đ cho Creator!{msg_suffix}"
+            )
+
+            # Resolve target text channel for persisting the honor message
+            chat_channel_id: uuid.UUID | None = None
+            if order.target_channel_id is not None:
+                ch_res = await db.execute(
+                    select(Channel).where(
+                        Channel.id == order.target_channel_id,
+                        Channel.fandom_id == order.fandom_id,
+                    )
+                )
+                ch = ch_res.scalar_one_or_none()
+                if ch is not None and ch.type == "TEXT":
+                    chat_channel_id = ch.id
+
+            if chat_channel_id is None:
+                fallback_res = await db.execute(
+                    select(Channel)
+                    .where(
+                        Channel.fandom_id == order.fandom_id,
+                        Channel.type == "TEXT",
+                        Channel.is_announcement.is_(False),
+                    )
+                    .order_by(Channel.position.asc(), Channel.created_at.asc())
+                    .limit(1)
+                )
+                fallback_ch = fallback_res.scalar_one_or_none()
+                if fallback_ch is not None:
+                    chat_channel_id = fallback_ch.id
+
+            if chat_channel_id is not None:
+                honor_msg = Message(
+                    channel_id=chat_channel_id,
+                    sender_id=order.user_id,
+                    content=honor_text,
+                    attachments=[],
+                    reactions={},
+                )
+                db.add(honor_msg)
+                await db.commit()
+                await db.refresh(honor_msg)
+                await sio.emit(
+                    "new_message",
+                    {
+                        "id": str(honor_msg.id),
+                        "channel_id": str(chat_channel_id),
+                        "sender_id": str(order.user_id),
+                        "sender_username": donor_username,
+                        "sender_display_name": donor_name,
+                        "sender_avatar_url": donor_avatar,
+                        "content": honor_text,
+                        "created_at": honor_msg.created_at.isoformat(),
+                        "is_donation_honor": True,
+                    },
+                    room=f"channel:{chat_channel_id}",
+                )
+
+            emitted_at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            honor_payload = {
+                "order_code": order.order_code,
+                "fandom_id": str(order.fandom_id),
+                "user_id": str(order.user_id),
+                "username": donor_username,
+                "display_name": donor_name,
+                "avatar_url": donor_avatar,
+                "amount_vnd": amount_vnd,
+                "donation_message": order.donation_message,
+                "target_channel_id": str(order.target_channel_id) if order.target_channel_id else None,
+                "chat_channel_id": str(chat_channel_id) if chat_channel_id else None,
+                "paid_at": (order.paid_at or datetime.now(timezone.utc)).isoformat(),
+                "webhook_received_at_ms": webhook_received_at_ms,
+                "emitted_at_ms": emitted_at_ms,
+            }
+            await sio.emit("donation_honored", honor_payload, room=f"fandom:{order.fandom_id}")
+            if order.target_channel_id is not None:
+                await sio.emit(
+                    "donation_honored",
+                    honor_payload,
+                    room=f"channel:{order.target_channel_id}",
+                )
+        except Exception:
+            pass
+
+    @staticmethod
     async def get_order(
         db: AsyncSession, order_code: str, current_user: User
     ) -> PaymentOrderOut:
@@ -774,6 +986,13 @@ class BillingService:
 
             await invalidate_member_permissions(order.fandom_id, order.user_id)
             webhook_ts_ms = int(now.timestamp() * 1000)
+            is_donation = getattr(order, "order_type", "MEMBERSHIP") == "DONATION"
+            if is_donation:
+                await BillingService._honor_direct_donation_realtime(
+                    db=db,
+                    order=order,
+                    webhook_received_at_ms=webhook_ts_ms,
+                )
             await BillingService._refresh_leaderboard_cache_and_emit(
                 db=db,
                 fandom_id=order.fandom_id,
@@ -782,7 +1001,7 @@ class BillingService:
             )
             await _emit_billing_event(
                 fandom_id=str(order.fandom_id),
-                action="membership_activated",
+                action="donation_honored" if is_donation else "membership_activated",
                 target_user_id=str(order.user_id),
                 order_code=order.order_code,
                 order_status=order.status,
@@ -934,6 +1153,13 @@ class BillingService:
 
         await invalidate_member_permissions(order.fandom_id, order.user_id)
         webhook_ts_ms = int(now.timestamp() * 1000)
+        is_donation = getattr(order, "order_type", "MEMBERSHIP") == "DONATION"
+        if is_donation:
+            await BillingService._honor_direct_donation_realtime(
+                db=db,
+                order=order,
+                webhook_received_at_ms=webhook_ts_ms,
+            )
         await BillingService._refresh_leaderboard_cache_and_emit(
             db=db,
             fandom_id=order.fandom_id,
@@ -943,7 +1169,7 @@ class BillingService:
 
         await _emit_billing_event(
             fandom_id=str(order.fandom_id),
-            action="membership_activated",
+            action="donation_honored" if is_donation else "membership_activated",
             target_user_id=str(order.user_id),
             order_code=order.order_code,
             order_status=order.status,

@@ -451,10 +451,13 @@ def serialize_order_out(
     return PaymentOrderOut(
         id=order.id,
         order_code=order.order_code,
+        order_type=getattr(order, "order_type", "MEMBERSHIP") or "MEMBERSHIP",
         user_id=order.user_id,
         fandom_id=order.fandom_id,
         role_id=order.role_id,
         role_name=order.role_name_snapshot,
+        donation_message=getattr(order, "donation_message", None),
+        target_channel_id=getattr(order, "target_channel_id", None),
         amount_vnd=order.amount_vnd,
         paid_amount_vnd=order.paid_amount_vnd,
         remaining_amount_vnd=remaining,
