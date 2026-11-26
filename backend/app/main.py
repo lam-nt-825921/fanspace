@@ -279,6 +279,32 @@ async def leave_channel(sid: str, data: dict) -> dict:
 
 
 @sio.event
+async def join_fandom(sid: str, data: dict) -> dict:
+    """Subscribes a connected socket client to a fandom real-time broadcast room."""
+    fandom_id = data.get("fandom_id") if isinstance(data, dict) else None
+    if not fandom_id:
+        return {"ok": False, "error": "Thiếu mã định danh Fandom."}
+    room = f"fandom:{fandom_id}"
+    try:
+        await sio.enter_room(sid, room)
+    except ValueError:
+        pass
+    return {"ok": True, "room": room}
+
+
+@sio.event
+async def leave_fandom(sid: str, data: dict) -> dict:
+    """Unsubscribes a connected socket client from a fandom real-time broadcast room."""
+    fandom_id = data.get("fandom_id") if isinstance(data, dict) else None
+    if fandom_id:
+        try:
+            await sio.leave_room(sid, f"fandom:{fandom_id}")
+        except ValueError:
+            pass
+    return {"ok": True}
+
+
+@sio.event
 async def typing_start(sid: str, data: dict) -> None:
     """Broadcasts typing indicator state to other members in the channel room.
 

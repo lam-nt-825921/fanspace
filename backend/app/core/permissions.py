@@ -259,19 +259,250 @@ class MockPermissionChecker(BasePermissionChecker):
 
 
 class DefaultMembershipPermissionAdapter(BasePermissionChecker):
-    """Default permission adapter backed by Fandom ownership and membership status.
+    """Permission adapter backed by Redis Bitmask RBAC Cache with PostgreSQL fallback.
 
-    Provides baseline access control for FR-05 prior to full RBAC bitmask role
-    overrides in FR-06.
+    Stores per-(fandom, user) bitmask snapshots (`rbac:perm:{fandom_id}:{user_id}`)
+    and per-channel governance snapshots (`rbac:chan:{fandom_id}:{channel_id}`) in
+    Redis so hot-path permission checks execute in O(1) without hitting PostgreSQL.
     """
 
-    def __init__(self, db: AsyncSession) -> None:
-        """Initializes the adapter with an active database session.
+    PERM_CACHE_TTL_SECONDS: int = 900
+    CHAN_CACHE_TTL_SECONDS: int = 900
+
+    def __init__(self, db: AsyncSession, redis: object | None = None) -> None:
+        """Initializes the adapter with an active database session and optional Redis client.
 
         Args:
             db: SQLAlchemy asynchronous session.
+            redis: Optional asynchronous Redis client for bitmask caching.
         """
         self._db = db
+        self._redis = redis
+
+    @staticmethod
+    def member_cache_key(fandom_id: uuid.UUID, user_id: uuid.UUID) -> str:
+        """Returns the canonical Redis key for a member's fandom permission bitmask."""
+        return f"rbac:perm:{fandom_id}:{user_id}"
+
+    @staticmethod
+    def channel_cache_key(fandom_id: uuid.UUID, channel_id: uuid.UUID) -> str:
+        """Returns the canonical Redis key for a channel's permission governance metadata."""
+        return f"rbac:chan:{fandom_id}:{channel_id}"
+
+    async def _get_cached_json(self, key: str) -> dict | None:
+        if self._redis is None:
+            return None
+        try:
+            import json
+
+            raw = await self._redis.get(key)
+            if not raw:
+                return None
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    async def _set_cached_json(self, key: str, payload: dict, ttl_seconds: int) -> None:
+        if self._redis is None:
+            return
+        try:
+            import json
+
+            effective_ttl = max(1, int(ttl_seconds))
+            await self._redis.set(key, json.dumps(payload), ex=effective_ttl)
+        except Exception:
+            pass
+
+    async def _load_member_snapshot(
+        self,
+        user_id: uuid.UUID,
+        fandom_id: uuid.UUID,
+        now: datetime,
+    ) -> dict:
+        """Loads member bitmask & role snapshot from Redis, falling back to PostgreSQL on miss."""
+        cache_key = self.member_cache_key(fandom_id, user_id)
+        cached = await self._get_cached_json(cache_key)
+        if cached is not None:
+            return cached
+
+        from app.modules.fandom.models import Fandom, FandomMember
+        from app.modules.rbac.models import MemberRole, MembershipPerkBit, Role
+        from sqlalchemy import or_
+
+        fandom_res = await self._db.execute(
+            select(Fandom).where(Fandom.id == fandom_id)
+        )
+        fandom = fandom_res.scalar_one_or_none()
+        if not fandom:
+            snapshot = {"exists": False}
+            await self._set_cached_json(cache_key, snapshot, 60)
+            return snapshot
+
+        if fandom.owner_id == user_id:
+            snapshot = {
+                "exists": True,
+                "is_owner": True,
+                "is_member": True,
+                "status": "ACTIVE",
+                "muted_until_ts": None,
+                "combined_bitmask": 0,
+                "role_ids": [],
+                "membership_tiers": [],
+            }
+            await self._set_cached_json(cache_key, snapshot, self.PERM_CACHE_TTL_SECONDS)
+            return snapshot
+
+        member_res = await self._db.execute(
+            select(FandomMember).where(
+                FandomMember.fandom_id == fandom_id,
+                FandomMember.user_id == user_id,
+            )
+        )
+        member = member_res.scalar_one_or_none()
+        if not member:
+            snapshot = {"exists": True, "is_owner": False, "is_member": False}
+            await self._set_cached_json(cache_key, snapshot, 120)
+            return snapshot
+
+        ttl = self.PERM_CACHE_TTL_SECONDS
+        muted_until_ts: float | None = None
+        if member.muted_until is not None:
+            muted_dt = (
+                member.muted_until
+                if member.muted_until.tzinfo is not None
+                else member.muted_until.replace(tzinfo=timezone.utc)
+            )
+            muted_until_ts = muted_dt.timestamp()
+            remaining_mute = int((muted_dt - now).total_seconds())
+            if 0 < remaining_mute < ttl:
+                ttl = remaining_mute
+
+        if member.status == "BANNED":
+            snapshot = {
+                "exists": True,
+                "is_owner": False,
+                "is_member": True,
+                "status": "BANNED",
+                "muted_until_ts": muted_until_ts,
+                "combined_bitmask": 0,
+                "role_ids": [],
+                "membership_tiers": [],
+            }
+            await self._set_cached_json(cache_key, snapshot, ttl)
+            return snapshot
+
+        role_res = await self._db.execute(
+            select(Role, MemberRole.expires_at)
+            .join(MemberRole, MemberRole.role_id == Role.id)
+            .where(
+                MemberRole.fandom_id == fandom_id,
+                MemberRole.user_id == user_id,
+                or_(MemberRole.expires_at.is_(None), MemberRole.expires_at > now),
+            )
+        )
+        rows = role_res.all()
+
+        combined_bitmask = 0
+        role_ids: list[str] = []
+        membership_tiers: list[dict[str, int]] = []
+        for r, expires_at in rows:
+            combined_bitmask |= int(r.permissions_bitmask or 0)
+            role_ids.append(str(r.id))
+            if r.is_membership_tier:
+                perks = int(
+                    r.membership_perks_bitmask
+                    if r.membership_perks_bitmask is not None
+                    else MembershipPerkBit.DEFAULT_TIER_PERKS
+                )
+                membership_tiers.append(
+                    {
+                        "tier_level": int(r.tier_level or 1),
+                        "perks_bitmask": perks,
+                    }
+                )
+            if expires_at is not None:
+                exp_dt = (
+                    expires_at
+                    if expires_at.tzinfo is not None
+                    else expires_at.replace(tzinfo=timezone.utc)
+                )
+                remaining_role = int((exp_dt - now).total_seconds())
+                if 0 < remaining_role < ttl:
+                    ttl = remaining_role
+
+        snapshot = {
+            "exists": True,
+            "is_owner": False,
+            "is_member": True,
+            "status": member.status,
+            "muted_until_ts": muted_until_ts,
+            "combined_bitmask": combined_bitmask,
+            "role_ids": role_ids,
+            "membership_tiers": membership_tiers,
+        }
+        await self._set_cached_json(cache_key, snapshot, ttl)
+        return snapshot
+
+    async def _load_channel_snapshot(
+        self,
+        fandom_id: uuid.UUID,
+        channel_id: uuid.UUID,
+    ) -> dict | None:
+        """Loads channel governance metadata from Redis, falling back to PostgreSQL on miss."""
+        cache_key = self.channel_cache_key(fandom_id, channel_id)
+        cached = await self._get_cached_json(cache_key)
+        if cached is not None:
+            return cached if cached.get("exists", True) else None
+
+        from app.modules.chat.models import Channel
+
+        channel_res = await self._db.execute(
+            select(Channel).where(
+                Channel.id == channel_id,
+                Channel.fandom_id == fandom_id,
+            )
+        )
+        channel = channel_res.scalar_one_or_none()
+        if not channel:
+            await self._set_cached_json(cache_key, {"exists": False}, 60)
+            return None
+
+        raw_allowed = getattr(channel, "allowed_role_ids", None)
+        allowed_role_strs: list[str] = []
+        if isinstance(raw_allowed, list):
+            for item in raw_allowed:
+                try:
+                    allowed_role_strs.append(
+                        str(item if isinstance(item, uuid.UUID) else uuid.UUID(str(item)))
+                    )
+                except (ValueError, TypeError):
+                    continue
+        if not allowed_role_strs and channel.required_role_id is not None:
+            allowed_role_strs.append(str(channel.required_role_id))
+
+        snapshot = {
+            "exists": True,
+            "type": channel.type,
+            "voice_room_type": channel.voice_room_type,
+            "is_announcement": bool(channel.is_announcement),
+            "is_membership_only": bool(channel.is_membership_only),
+            "min_membership_tier_level": int(getattr(channel, "min_membership_tier_level", 0) or 0),
+            "membership_bypass_slowmode": bool(getattr(channel, "membership_bypass_slowmode", False)),
+            "allowed_role_ids": allowed_role_strs,
+            "role_permissions_bitmask": int(
+                getattr(channel, "role_permissions_bitmask", 32831)
+                if getattr(channel, "role_permissions_bitmask", None) is not None
+                else 32831
+            ),
+            "membership_permissions_bitmask": int(
+                getattr(channel, "membership_permissions_bitmask", 32831)
+                if getattr(channel, "membership_permissions_bitmask", None) is not None
+                else 32831
+            ),
+        }
+        await self._set_cached_json(cache_key, snapshot, self.CHAN_CACHE_TTL_SECONDS)
+        return snapshot
 
     async def resolve_permissions(
         self,
@@ -279,7 +510,7 @@ class DefaultMembershipPermissionAdapter(BasePermissionChecker):
         fandom_id: uuid.UUID,
         channel_id: uuid.UUID | None = None,
     ) -> set[Permission]:
-        """Resolves permissions based on Fandom ownership, membership state, and channel type.
+        """Resolves effective permissions using Redis-cached bitmasks with DB fallback.
 
         Args:
             user_id: Authenticated user UUID.
@@ -289,34 +520,20 @@ class DefaultMembershipPermissionAdapter(BasePermissionChecker):
         Returns:
             set[Permission]: Effective permissions for the user.
         """
-        from app.modules.chat.models import Channel
-        from app.modules.fandom.models import Fandom, FandomMember
-        from app.modules.rbac.models import MemberRole, MembershipPerkBit, PermissionBit, Role
-        from sqlalchemy import or_
-
-        fandom_res = await self._db.execute(
-            select(Fandom).where(Fandom.id == fandom_id)
-        )
-        fandom = fandom_res.scalar_one_or_none()
-        if not fandom:
-            return set()
-
-        if fandom.owner_id == user_id:
-            return set(ALL_PERMISSIONS_SET)
-
-        member_res = await self._db.execute(
-            select(FandomMember).where(
-                FandomMember.fandom_id == fandom_id,
-                FandomMember.user_id == user_id,
-            )
-        )
-        member = member_res.scalar_one_or_none()
-        if not member or member.status == "BANNED":
-            return set()
+        from app.modules.rbac.models import MembershipPerkBit, PermissionBit
 
         now = datetime.now(timezone.utc)
-        is_currently_muted = member.status == "MUTED" and (
-            member.muted_until is None or member.muted_until > now
+        member_snap = await self._load_member_snapshot(user_id, fandom_id, now)
+        if not member_snap.get("exists"):
+            return set()
+        if member_snap.get("is_owner"):
+            return set(ALL_PERMISSIONS_SET)
+        if not member_snap.get("is_member") or member_snap.get("status") == "BANNED":
+            return set()
+
+        muted_until_ts = member_snap.get("muted_until_ts")
+        is_currently_muted = member_snap.get("status") == "MUTED" and (
+            muted_until_ts is None or float(muted_until_ts) > now.timestamp()
         )
 
         permissions: set[Permission] = {
@@ -334,22 +551,7 @@ class DefaultMembershipPermissionAdapter(BasePermissionChecker):
                 }
             )
 
-        # Retrieve active assigned roles for member
-        role_res = await self._db.execute(
-            select(Role)
-            .join(MemberRole, MemberRole.role_id == Role.id)
-            .where(
-                MemberRole.fandom_id == fandom_id,
-                MemberRole.user_id == user_id,
-                or_(MemberRole.expires_at.is_(None), MemberRole.expires_at > now),
-            )
-        )
-        roles = role_res.scalars().all()
-
-        combined_bitmask = 0
-        for r in roles:
-            combined_bitmask |= r.permissions_bitmask
-
+        combined_bitmask = int(member_snap.get("combined_bitmask") or 0)
         if combined_bitmask & PermissionBit.ADMINISTRATOR:
             return set(ALL_PERMISSIONS_SET)
 
@@ -388,97 +590,58 @@ class DefaultMembershipPermissionAdapter(BasePermissionChecker):
             permissions.add(Permission.BYPASS_SLOWMODE)
 
         if channel_id is not None:
-            channel_res = await self._db.execute(
-                select(Channel).where(
-                    Channel.id == channel_id,
-                    Channel.fandom_id == fandom_id,
-                )
-            )
-            channel = channel_res.scalar_one_or_none()
+            channel = await self._load_channel_snapshot(fandom_id, channel_id)
             if channel:
-                # 1. Resolve allowed regular roles (multi-role support + backward compatible required_role_id)
-                raw_allowed = getattr(channel, "allowed_role_ids", None)
-                allowed_role_uuids: set[uuid.UUID] = set()
-                if isinstance(raw_allowed, list):
-                    for item in raw_allowed:
-                        try:
-                            allowed_role_uuids.add(
-                                item if isinstance(item, uuid.UUID) else uuid.UUID(str(item))
-                            )
-                        except (ValueError, TypeError):
-                            continue
-                if not allowed_role_uuids and channel.required_role_id is not None:
-                    allowed_role_uuids.add(channel.required_role_id)
-
-                if allowed_role_uuids and Permission.MANAGE_CHANNELS not in permissions:
-                    matched_roles = [r for r in roles if r.id in allowed_role_uuids]
-                    if not matched_roles:
+                allowed_role_ids = set(channel.get("allowed_role_ids") or ())
+                member_role_ids = set(member_snap.get("role_ids") or ())
+                if allowed_role_ids and Permission.MANAGE_CHANNELS not in permissions:
+                    if not (member_role_ids & allowed_role_ids):
                         return set()
-
-                    role_mask = int(
-                        getattr(channel, "role_permissions_bitmask", 32831)
-                        if getattr(channel, "role_permissions_bitmask", None) is not None
-                        else 32831
-                    )
                     self._apply_channel_permission_mask(
-                        permissions, role_mask, is_currently_muted
+                        permissions,
+                        int(channel.get("role_permissions_bitmask", 32831)),
+                        is_currently_muted,
                     )
 
-                # 2. Resolve Membership VIP restrictions & granular membership_permissions_bitmask
-                membership_roles = [r for r in roles if r.is_membership_tier]
-                min_req_tier = int(getattr(channel, "min_membership_tier_level", 0) or 0)
+                membership_tiers = member_snap.get("membership_tiers") or []
+                min_req_tier = int(channel.get("min_membership_tier_level", 0) or 0)
 
-                if channel.is_membership_only and Permission.MANAGE_CHANNELS not in permissions:
-                    if not membership_roles:
+                if channel.get("is_membership_only") and Permission.MANAGE_CHANNELS not in permissions:
+                    if not membership_tiers:
                         return set()
                     if min_req_tier > 0:
-                        highest_tier = max(int(r.tier_level or 1) for r in membership_roles)
+                        highest_tier = max(int(t.get("tier_level", 1)) for t in membership_tiers)
                         if highest_tier < min_req_tier:
                             return set()
 
-                qualified_membership_roles = [
-                    mr
-                    for mr in membership_roles
-                    if int(mr.tier_level or 1) >= min_req_tier
+                qualified_tiers = [
+                    t for t in membership_tiers if int(t.get("tier_level", 1)) >= min_req_tier
                 ]
-                if qualified_membership_roles and Permission.MANAGE_CHANNELS not in permissions:
-                    mem_mask = int(
-                        getattr(channel, "membership_permissions_bitmask", 32831)
-                        if getattr(channel, "membership_permissions_bitmask", None) is not None
-                        else 32831
-                    )
-                    if channel.is_membership_only:
+                if qualified_tiers and Permission.MANAGE_CHANNELS not in permissions:
+                    mem_mask = int(channel.get("membership_permissions_bitmask", 32831))
+                    if channel.get("is_membership_only"):
                         self._apply_channel_permission_mask(
                             permissions, mem_mask, is_currently_muted
                         )
                     elif mem_mask & PermissionBit.BYPASS_SLOWMODE:
-                        for mr in qualified_membership_roles:
-                            mr_perks = int(
-                                mr.membership_perks_bitmask
-                                if mr.membership_perks_bitmask is not None
-                                else MembershipPerkBit.DEFAULT_TIER_PERKS
-                            )
-                            if mr_perks & MembershipPerkBit.PRIORITY_CHANNEL_ACCESS:
+                        for t in qualified_tiers:
+                            if int(t.get("perks_bitmask", 0)) & MembershipPerkBit.PRIORITY_CHANNEL_ACCESS:
                                 permissions.add(Permission.BYPASS_SLOWMODE)
                                 break
 
-                if getattr(channel, "membership_bypass_slowmode", False) and qualified_membership_roles:
-                    for mr in qualified_membership_roles:
-                        mr_perks = int(
-                            mr.membership_perks_bitmask
-                            if mr.membership_perks_bitmask is not None
-                            else MembershipPerkBit.DEFAULT_TIER_PERKS
-                        )
-                        if mr_perks & MembershipPerkBit.PRIORITY_CHANNEL_ACCESS:
+                if channel.get("membership_bypass_slowmode") and qualified_tiers:
+                    for t in qualified_tiers:
+                        if int(t.get("perks_bitmask", 0)) & MembershipPerkBit.PRIORITY_CHANNEL_ACCESS:
                             permissions.add(Permission.BYPASS_SLOWMODE)
                             break
 
-                if channel.is_announcement:
+                if channel.get("is_announcement"):
                     if Permission.SEND_ANNOUNCEMENT not in permissions and Permission.MANAGE_CHANNELS not in permissions:
                         permissions.discard(Permission.SEND_MESSAGES)
                         permissions.discard(Permission.ATTACH_FILES)
                         permissions.discard(Permission.EMBED_LINKS)
-                if channel.type == "VOICE" and channel.voice_room_type == "STAGE_ROOM":
+
+                if channel.get("type") == "VOICE" and channel.get("voice_room_type") == "STAGE_ROOM":
                     if Permission.MODERATE_CHAT not in permissions:
                         permissions.discard(Permission.VOICE_SPEAK)
 
@@ -524,15 +687,69 @@ class DefaultMembershipPermissionAdapter(BasePermissionChecker):
             permissions.add(Permission.BYPASS_SLOWMODE)
 
 
+async def invalidate_member_permissions(
+    fandom_id: uuid.UUID,
+    user_id: uuid.UUID,
+    redis: object | None = None,
+) -> None:
+    """Invalidates cached RBAC bitmask for a single `(fandom_id, user_id)` pair."""
+    try:
+        if redis is None:
+            from app.core.redis import redis_client
+
+            redis = redis_client
+        await redis.delete(DefaultMembershipPermissionAdapter.member_cache_key(fandom_id, user_id))
+    except Exception:
+        pass
+
+
+async def invalidate_fandom_permissions(
+    fandom_id: uuid.UUID,
+    redis: object | None = None,
+) -> None:
+    """Invalidates all cached member RBAC bitmasks inside a fandom (used after role updates)."""
+    try:
+        if redis is None:
+            from app.core.redis import redis_client
+
+            redis = redis_client
+        pattern = f"rbac:perm:{fandom_id}:*"
+        keys: list[str] = []
+        async for key in redis.scan_iter(match=pattern, count=200):
+            keys.append(key)
+        if keys:
+            await redis.delete(*keys)
+    except Exception:
+        pass
+
+
+async def invalidate_channel_permissions(
+    fandom_id: uuid.UUID,
+    channel_id: uuid.UUID,
+    redis: object | None = None,
+) -> None:
+    """Invalidates cached channel governance metadata for `(fandom_id, channel_id)`."""
+    try:
+        if redis is None:
+            from app.core.redis import redis_client
+
+            redis = redis_client
+        await redis.delete(DefaultMembershipPermissionAdapter.channel_cache_key(fandom_id, channel_id))
+    except Exception:
+        pass
+
+
 async def get_permission_checker(
     db: AsyncSession = Depends(get_db),
 ) -> IPermissionChecker:
-    """FastAPI dependency providing the active `IPermissionChecker` implementation.
+    """FastAPI dependency providing the active Redis-cached `IPermissionChecker` implementation.
 
     Args:
         db: Scoped database session.
 
     Returns:
-        IPermissionChecker: Default membership permission adapter instance.
+        IPermissionChecker: Default membership permission adapter instance backed by Redis.
     """
-    return DefaultMembershipPermissionAdapter(db=db)
+    from app.core.redis import redis_client
+
+    return DefaultMembershipPermissionAdapter(db=db, redis=redis_client)

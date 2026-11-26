@@ -401,6 +401,9 @@ class BillingService:
 
         await db.commit()
         await db.refresh(tier_role)
+        from app.core.permissions import invalidate_fandom_permissions
+
+        await invalidate_fandom_permissions(fandom.id)
         await _emit_billing_event(fandom_id=str(fandom.id), action="tier_updated")
         return serialize_tier_out(tier_role)
 
@@ -431,6 +434,9 @@ class BillingService:
 
         await db.delete(tier_role)
         await db.commit()
+        from app.core.permissions import invalidate_fandom_permissions
+
+        await invalidate_fandom_permissions(fandom.id)
         await _emit_billing_event(fandom_id=str(fandom.id), action="tier_deleted")
         return {"message": f"Đã xóa gói Hội viên '{tier_role.name}' thành công."}
 
@@ -764,6 +770,16 @@ class BillingService:
             raise
 
         if decision.should_provision_role:
+            from app.core.permissions import invalidate_member_permissions
+
+            await invalidate_member_permissions(order.fandom_id, order.user_id)
+            webhook_ts_ms = int(now.timestamp() * 1000)
+            await BillingService._refresh_leaderboard_cache_and_emit(
+                db=db,
+                fandom_id=order.fandom_id,
+                webhook_received_at_ms=webhook_ts_ms,
+                order_code=order.order_code,
+            )
             await _emit_billing_event(
                 fandom_id=str(order.fandom_id),
                 action="membership_activated",
@@ -771,6 +787,7 @@ class BillingService:
                 order_code=order.order_code,
                 order_status=order.status,
                 reconciliation_status=decision.reconciliation_status,
+                webhook_received_at_ms=webhook_ts_ms,
             )
 
         return SepayWebhookResponse(
@@ -913,6 +930,17 @@ class BillingService:
         await db.commit()
         await db.refresh(tx)
 
+        from app.core.permissions import invalidate_member_permissions
+
+        await invalidate_member_permissions(order.fandom_id, order.user_id)
+        webhook_ts_ms = int(now.timestamp() * 1000)
+        await BillingService._refresh_leaderboard_cache_and_emit(
+            db=db,
+            fandom_id=order.fandom_id,
+            webhook_received_at_ms=webhook_ts_ms,
+            order_code=order.order_code,
+        )
+
         await _emit_billing_event(
             fandom_id=str(order.fandom_id),
             action="membership_activated",
@@ -920,29 +948,40 @@ class BillingService:
             order_code=order.order_code,
             order_status=order.status,
             reconciliation_status="MANUAL_MATCHED",
+            webhook_received_at_ms=webhook_ts_ms,
         )
 
         return serialize_transaction_out(tx, order.order_code)
 
     # ------------------------------------------------------------------
-    # 6. Dual-Tab Membership Leaderboard (Spending & Streak)
+    # 6. Dual-Tab Membership Leaderboard (Spending & Streak) + Redis Cache
     # ------------------------------------------------------------------
 
+    LEADERBOARD_CACHE_TTL_SECONDS: int = 300
+
     @staticmethod
-    async def get_fandom_leaderboard(
+    def _leaderboard_snapshot_key(fandom_id: uuid.UUID) -> str:
+        return f"leaderboard:snapshot:{fandom_id}"
+
+    @staticmethod
+    def _leaderboard_spending_zset_key(fandom_id: uuid.UUID) -> str:
+        return f"leaderboard:spending:{fandom_id}"
+
+    @staticmethod
+    def _leaderboard_streak_zset_key(fandom_id: uuid.UUID) -> str:
+        return f"leaderboard:streak:{fandom_id}"
+
+    @staticmethod
+    async def _compute_raw_leaderboard_from_db(
         db: AsyncSession,
-        identifier: str,
-        current_user: User | None = None,
-        limit: int = 50,
-    ) -> FandomLeaderboardOut:
-        """Computes the dual-tab Fandom Leaderboard (Top Spending & Top Renewal Streak)."""
-        fandom = await FandomService._resolve_fandom(db, identifier)
+        fandom_id: uuid.UUID,
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        """Computes raw spending and streak leaderboard rows directly from PostgreSQL."""
         now = datetime.now(timezone.utc)
 
-        # 1. Load all Membership Tier roles for this fandom
         roles_res = await db.execute(
             select(Role).where(
-                Role.fandom_id == fandom.id,
+                Role.fandom_id == fandom_id,
                 Role.is_membership_tier.is_(True),
             )
         )
@@ -950,12 +989,11 @@ class BillingService:
             r.id: r for r in roles_res.scalars().all()
         }
 
-        # 2. Load all PAID / OVERPAID orders joined with User for Spending Leaderboard
         orders_res = await db.execute(
             select(PaymentOrder, User)
             .join(User, User.id == PaymentOrder.user_id)
             .where(
-                PaymentOrder.fandom_id == fandom.id,
+                PaymentOrder.fandom_id == fandom_id,
                 PaymentOrder.status.in_(("PAID", "OVERPAID")),
             )
         )
@@ -963,7 +1001,7 @@ class BillingService:
         for order, user in orders_res.all():
             effective_paid = int(order.paid_amount_vnd or order.amount_vnd or 0)
             role_obj = tier_roles_by_id.get(order.role_id) if order.role_id else None
-            tier_level = int(role_obj.tier_level or 1) if role_obj else 1
+            tier_level = int(role_obj.tier_level or 1) if role_obj else 0
             tier_name = role_obj.name if role_obj else order.role_name_snapshot
             tier_color = (role_obj.color_hex if role_obj else None) or "#7C4DFF"
 
@@ -990,13 +1028,12 @@ class BillingService:
                     existing["highest_tier_level"] = tier_level
                     existing["highest_tier_color_hex"] = tier_color
 
-        # 3. Load all MemberRole records for Membership Tiers joined with User & Role for Streak Leaderboard
         mr_res = await db.execute(
             select(MemberRole, Role, User)
             .join(Role, Role.id == MemberRole.role_id)
             .join(User, User.id == MemberRole.user_id)
             .where(
-                MemberRole.fandom_id == fandom.id,
+                MemberRole.fandom_id == fandom_id,
                 Role.is_membership_tier.is_(True),
             )
         )
@@ -1029,11 +1066,160 @@ class BillingService:
             ):
                 streak_by_user[user.id] = candidate
 
-        return build_fandom_leaderboard_response(
+        return list(spending_by_user.values()), list(streak_by_user.values())
+
+    @staticmethod
+    async def _write_leaderboard_to_redis(
+        fandom_id: uuid.UUID,
+        leaderboard: FandomLeaderboardOut,
+        redis: object | None = None,
+    ) -> None:
+        """Persists full leaderboard snapshot and ZSET rankings to Redis."""
+        try:
+            if redis is None:
+                from app.core.redis import redis_client
+
+                redis = redis_client
+
+            ttl = BillingService.LEADERBOARD_CACHE_TTL_SECONDS
+            snap_key = BillingService._leaderboard_snapshot_key(fandom_id)
+            await redis.set(snap_key, leaderboard.model_dump_json(), ex=ttl)
+
+            spending_key = BillingService._leaderboard_spending_zset_key(fandom_id)
+            streak_key = BillingService._leaderboard_streak_zset_key(fandom_id)
+            await redis.delete(spending_key, streak_key)
+
+            if leaderboard.spending_leaderboard:
+                await redis.zadd(
+                    spending_key,
+                    {
+                        str(item.user_id): float(item.total_spent_vnd)
+                        for item in leaderboard.spending_leaderboard
+                    },
+                )
+                await redis.expire(spending_key, ttl)
+
+            if leaderboard.streak_leaderboard:
+                await redis.zadd(
+                    streak_key,
+                    {
+                        str(item.user_id): float(
+                            item.streak_count * 1_000_000
+                            + item.streak_days * 10
+                            + item.tier_level
+                        )
+                        for item in leaderboard.streak_leaderboard
+                    },
+                )
+                await redis.expire(streak_key, ttl)
+        except Exception:
+            pass
+
+    @staticmethod
+    async def _refresh_leaderboard_cache_and_emit(
+        db: AsyncSession,
+        fandom_id: uuid.UUID,
+        webhook_received_at_ms: int | None = None,
+        order_code: str | None = None,
+        redis: object | None = None,
+    ) -> FandomLeaderboardOut | None:
+        """Rebuilds Redis leaderboard cache after a successful payment and emits Socket.IO update."""
+        try:
+            raw_spending, raw_streaks = await BillingService._compute_raw_leaderboard_from_db(
+                db, fandom_id
+            )
+            full_lb = build_fandom_leaderboard_response(
+                fandom_id=fandom_id,
+                raw_spending=raw_spending,
+                raw_streaks=raw_streaks,
+                current_user_id=None,
+                limit=500,
+            )
+            await BillingService._write_leaderboard_to_redis(fandom_id, full_lb, redis=redis)
+
+            from app.main import sio
+
+            emitted_at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            top_50 = full_lb.model_copy(
+                update={
+                    "spending_leaderboard": full_lb.spending_leaderboard[:50],
+                    "streak_leaderboard": full_lb.streak_leaderboard[:50],
+                }
+            )
+            event_payload = {
+                "fandom_id": str(fandom_id),
+                "order_code": order_code,
+                "webhook_received_at_ms": webhook_received_at_ms or emitted_at_ms,
+                "emitted_at_ms": emitted_at_ms,
+                "leaderboard": top_50.model_dump(mode="json"),
+            }
+            await sio.emit(
+                "fandom_leaderboard_updated",
+                event_payload,
+                room=f"fandom:{fandom_id}",
+            )
+            return full_lb
+        except Exception:
+            return None
+
+    @staticmethod
+    async def get_fandom_leaderboard(
+        db: AsyncSession,
+        identifier: str,
+        current_user: User | None = None,
+        limit: int = 50,
+        redis: object | None = None,
+    ) -> FandomLeaderboardOut:
+        """Returns the dual-tab Fandom Leaderboard, reading from Redis cache when available."""
+        fandom = await FandomService._resolve_fandom(db, identifier)
+
+        cached_full: FandomLeaderboardOut | None = None
+        try:
+            active_redis = redis
+            if active_redis is None:
+                from app.core.redis import redis_client
+
+                active_redis = redis_client
+            raw_json = await active_redis.get(
+                BillingService._leaderboard_snapshot_key(fandom.id)
+            )
+            if raw_json:
+                cached_full = FandomLeaderboardOut.model_validate_json(raw_json)
+        except Exception:
+            cached_full = None
+
+        if cached_full is None:
+            raw_spending, raw_streaks = await BillingService._compute_raw_leaderboard_from_db(
+                db, fandom.id
+            )
+            cached_full = build_fandom_leaderboard_response(
+                fandom_id=fandom.id,
+                raw_spending=raw_spending,
+                raw_streaks=raw_streaks,
+                current_user_id=None,
+                limit=500,
+            )
+            await BillingService._write_leaderboard_to_redis(
+                fandom.id, cached_full, redis=redis
+            )
+
+        my_spending_entry = None
+        my_streak_entry = None
+        if current_user is not None:
+            for entry in cached_full.spending_leaderboard:
+                if entry.user_id == current_user.id:
+                    my_spending_entry = entry
+                    break
+            for entry in cached_full.streak_leaderboard:
+                if entry.user_id == current_user.id:
+                    my_streak_entry = entry
+                    break
+
+        return FandomLeaderboardOut(
             fandom_id=fandom.id,
-            raw_spending=list(spending_by_user.values()),
-            raw_streaks=list(streak_by_user.values()),
-            current_user_id=current_user.id if current_user else None,
-            limit=limit,
+            spending_leaderboard=cached_full.spending_leaderboard[:limit],
+            streak_leaderboard=cached_full.streak_leaderboard[:limit],
+            my_spending_entry=my_spending_entry,
+            my_streak_entry=my_streak_entry,
         )
 

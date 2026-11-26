@@ -523,7 +523,11 @@ class FandomService:
         fandom: Fandom,
         user_id: uuid.UUID | None = None,
     ) -> None:
-        """Evicts Redis caches associated with fandom preview, user cards, and directory listings."""
+        """Evicts Redis caches associated with fandom preview, user cards, RBAC bitmask, and directory listings."""
+        from app.core.permissions import invalidate_member_permissions
+
+        if user_id:
+            await invalidate_member_permissions(fandom.id, user_id, redis=redis)
         if not redis:
             return
         try:
@@ -1433,6 +1437,9 @@ class FandomService:
 
         await db.commit()
         await db.refresh(role)
+        from app.core.permissions import invalidate_fandom_permissions
+
+        await invalidate_fandom_permissions(fandom.id)
         return RoleOut.model_validate(role)
 
     @classmethod
@@ -1469,6 +1476,9 @@ class FandomService:
 
         await db.delete(role)
         await db.commit()
+        from app.core.permissions import invalidate_fandom_permissions
+
+        await invalidate_fandom_permissions(fandom.id)
         return {"success": True, "message": f"Đã xóa vai trò '{role.name}' thành công."}
 
     @classmethod
@@ -1545,6 +1555,9 @@ class FandomService:
                 )
             )
             await db.commit()
+            from app.core.permissions import invalidate_member_permissions
+
+            await invalidate_member_permissions(fandom.id, data.user_id)
 
         return RoleOut.model_validate(preset_role)
 
@@ -1706,6 +1719,9 @@ class FandomService:
             )
 
         await db.commit()
+        from app.core.permissions import invalidate_member_permissions
+
+        await invalidate_member_permissions(fandom.id, target_user_id)
 
         return FandomMemberOut(
             user_id=target_mem.user.id,

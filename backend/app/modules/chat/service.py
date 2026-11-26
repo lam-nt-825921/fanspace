@@ -506,6 +506,10 @@ class ChannelService:
         await db.commit()
         await db.refresh(channel)
 
+        from app.core.permissions import invalidate_channel_permissions
+
+        await invalidate_channel_permissions(fandom.id, channel.id)
+
         raw_perms = await perm_checker.resolve_permissions(
             user_id=current_user.id,
             fandom_id=fandom.id,
@@ -575,6 +579,10 @@ class ChannelService:
         channel_name = channel.name
         await db.delete(channel)
         await db.commit()
+
+        from app.core.permissions import invalidate_channel_permissions
+
+        await invalidate_channel_permissions(fandom.id, channel_id)
 
         return ChannelDeleteResponse(
             success=True,
