@@ -124,13 +124,17 @@ async def test_membership_perks_and_channel_priority_settings(
         )
         assert res_order.status_code == 201
         order_code = res_order.json()["order_code"]
-        res_sim = await async_client.post(
-            "/api/v1/billing/sepay-simulate",
-            headers=owner_headers,
-            json={"order_code": order_code, "transfer_amount": amount},
-        )
-        assert res_sim.status_code == 200
-        assert res_sim.json()["reconciliation_status"] == "MATCHED"
+        from app.modules.billing.schemas import SepaySimulateRequest
+        from app.modules.billing.service import BillingService
+
+        async with AsyncSessionLocal() as db:
+            res_sim = await BillingService.simulate_sepay_webhook(
+                db=db,
+                data=SepaySimulateRequest(
+                    order_code=order_code, transfer_amount=amount
+                ),
+            )
+        assert res_sim.reconciliation_status == "MATCHED"
 
     await buy_tier(tier1_headers, tier1["id"], 20000)
     await buy_tier(tier2_headers, tier2["id"], 50000)

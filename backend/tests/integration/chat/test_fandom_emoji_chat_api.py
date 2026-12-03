@@ -107,11 +107,13 @@ async def test_fandom_emoji_and_sticker_chat_unlock_and_enforcement():
             json={"role_id": tier1_id},
         )
         order_code = order_res.json()["order_code"]
-        await client.post(
-            "/api/v1/billing/sepay-simulate",
-            headers=owner_headers,
-            json={"order_code": order_code},
-        )
+        from app.modules.billing.schemas import SepaySimulateRequest
+        from app.modules.billing.service import BillingService
+
+        async with AsyncSessionLocal() as db:
+            await BillingService.simulate_sepay_webhook(
+                db=db, data=SepaySimulateRequest(order_code=order_code)
+            )
 
         # 5. Insert 1 Tier-1 EMOJI and 1 Tier-2 STICKER for this Fandom
         async with AsyncSessionLocal() as db:

@@ -64,70 +64,6 @@ class FakeBillingFandomProvider extends FandomProvider {
   }
 
   @override
-  Future<Map<String, dynamic>> simulateSepayWebhook({
-    required String orderCode,
-    int? transferAmount,
-    String? customContent,
-    String gateway = 'MBBank',
-  }) async {
-    simulateCallCount++;
-    final paid = currentOrder.paidAmountVnd + (transferAmount ?? currentOrder.remainingAmountVnd);
-    final isFull = paid >= currentOrder.amountVnd && customContent == null;
-    final newStatus = customContent != null
-        ? currentOrder.status
-        : (isFull ? 'PAID' : 'UNDERPAID');
-    final newRemaining =
-        currentOrder.amountVnd > paid ? currentOrder.amountVnd - paid : 0;
-
-    final tx = PaymentTransactionModel(
-      id: 'tx-$simulateCallCount',
-      sepayTransactionId: 900000 + simulateCallCount,
-      orderId: currentOrder.id,
-      orderCode: orderCode,
-      gateway: gateway,
-      transactionDate: '2026-11-09 23:00:00',
-      accountNumber: currentOrder.accountNumber,
-      transferAmount: transferAmount ?? currentOrder.remainingAmountVnd,
-      code: customContent != null ? null : orderCode,
-      content: customContent ?? 'CHUYEN TIEN $orderCode',
-      reconciliationStatus: customContent != null
-          ? 'UNMATCHED_ORDER'
-          : (isFull ? 'MATCHED' : 'UNDERPAID'),
-      auditNote: isFull ? 'Đối soát 3 bên khớp hoàn hảo' : 'Chuyển thiếu tiền',
-    );
-
-    currentOrder = PaymentOrderModel(
-      id: currentOrder.id,
-      orderCode: currentOrder.orderCode,
-      userId: currentOrder.userId,
-      fandomId: currentOrder.fandomId,
-      roleId: currentOrder.roleId,
-      roleName: currentOrder.roleName,
-      amountVnd: currentOrder.amountVnd,
-      paidAmountVnd: customContent != null ? currentOrder.paidAmountVnd : paid,
-      remainingAmountVnd:
-          customContent != null ? currentOrder.remainingAmountVnd : newRemaining,
-      durationDays: currentOrder.durationDays,
-      bankCode: currentOrder.bankCode,
-      accountNumber: currentOrder.accountNumber,
-      accountName: currentOrder.accountName,
-      qrUrl: currentOrder.qrUrl,
-      status: newStatus,
-      expiresAt: currentOrder.expiresAt,
-      transactions: [...currentOrder.transactions, tx],
-    );
-
-    return {
-      'success': true,
-      'data': {
-        'message': isFull
-            ? 'Đối soát 3 bên khớp hoàn hảo đơn $orderCode'
-            : 'Đã ghi nhận vết giao dịch',
-      },
-    };
-  }
-
-  @override
   Future<Map<String, dynamic>> resolveTransactionManually(
     String identifier,
     String transactionId, {
@@ -225,7 +161,7 @@ void main() {
   }
 
   testWidgets(
-    'SepayCheckoutDialog renders DH order code and transitions PENDING -> UNDERPAID -> PAID via Sandbox Simulator',
+    'SepayCheckoutDialog renders DH order code and hides all payment simulator buttons',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
@@ -255,25 +191,10 @@ void main() {
       expect(find.byKey(const Key('banner_order_pending')), findsOneWidget);
       expect(find.text('DH88889999'), findsOneWidget);
 
-      // 2. Simulate 50% underpayment (50.000đ / 100.000đ)
-      final underpayBtn = find.byKey(const Key('btn_simulate_underpay'));
-      await tester.ensureVisible(underpayBtn);
-      await tester.pump();
-      await tester.tap(underpayBtn);
-      await tester.pump();
-
-      expect(find.byKey(const Key('banner_order_underpaid')), findsOneWidget);
-      expect(find.textContaining('UNDERPAID'), findsWidgets);
-
-      // 3. Simulate paying the remaining 50.000đ -> Order becomes PAID!
-      final fullPayBtn = find.byKey(const Key('btn_simulate_full_pay'));
-      await tester.ensureVisible(fullPayBtn);
-      await tester.pump();
-      await tester.tap(fullPayBtn);
-      await tester.pump();
-
-      expect(find.byKey(const Key('banner_order_paid')), findsOneWidget);
-      expect(find.text('Hoàn tất & Mở khóa đặc quyền'), findsOneWidget);
+      // 2. Verify all client-side webhook simulator buttons have been removed
+      expect(find.byKey(const Key('btn_simulate_underpay')), findsNothing);
+      expect(find.byKey(const Key('btn_simulate_full_pay')), findsNothing);
+      expect(find.byKey(const Key('btn_simulate_wrong_memo')), findsNothing);
     },
   );
 

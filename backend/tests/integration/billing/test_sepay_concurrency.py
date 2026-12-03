@@ -137,7 +137,9 @@ async def test_sepay_concurrent_duplicate_and_split_webhooks_plus_form_urlencode
         "transferType": "in",
         "transferAmount": 100000,
     }
-    apikey_headers = {"Authorization": "Apikey sepay_fanspace_secret_2026"}
+    from app.core.config import get_settings
+
+    apikey_headers = {"Authorization": f"Apikey {get_settings().SEPAY_WEBHOOK_SECRET}"}
 
     res_a, res_b = await asyncio.gather(
         async_client.post("/api/v1/billing/sepay-webhook", headers=apikey_headers, json=webhook_json),
