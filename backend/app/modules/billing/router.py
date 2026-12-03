@@ -313,29 +313,6 @@ async def receive_sepay_webhook(
     return await BillingService.process_sepay_webhook(db=db, payload=payload)
 
 
-@billing_router.post(
-    "/billing/sepay-simulate",
-    response_model=SepayWebhookResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Giả lập bắn Webhook SePay (Ký HMAC-SHA256 chuẩn) phục vụ Test & Demo",
-)
-async def simulate_sepay_webhook(
-    data: SepaySimulateRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Simulates an incoming SePay webhook call for testing order reconciliation in sandbox/demo mode."""
-    from app.core.config import get_settings
-
-    active_settings = get_settings()
-    if not getattr(active_settings, "SEPAY_ALLOW_SANDBOX_SIMULATE", True):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Tính năng giả lập Webhook SePay đã bị tắt trên môi trường này.",
-        )
-    return await BillingService.simulate_sepay_webhook(db=db, data=data)
-
-
 # ---------------------------------------------------------------------------
 # 5. Audit Trail Ledger & Manual Reconciliation (Chủ Fandom)
 # ---------------------------------------------------------------------------

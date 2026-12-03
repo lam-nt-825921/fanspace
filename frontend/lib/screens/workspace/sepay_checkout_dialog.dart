@@ -31,7 +31,6 @@ class SepayCheckoutDialog extends StatefulWidget {
 class _SepayCheckoutDialogState extends State<SepayCheckoutDialog> {
   PaymentOrderModel? _order;
   bool _isLoading = true;
-  bool _isSimulating = false;
   String? _errorMsg;
   String? _feedbackMsg;
   Timer? _pollTimer;
@@ -114,37 +113,6 @@ class _SepayCheckoutDialogState extends State<SepayCheckoutDialog> {
     if (!mounted || updated == null) return;
     setState(() {
       _order = updated;
-    });
-  }
-
-  Future<void> _runSandboxSimulation({
-    int? transferAmount,
-    String? customContent,
-  }) async {
-    if (_order == null) return;
-    setState(() {
-      _isSimulating = true;
-      _feedbackMsg = null;
-    });
-    final provider = context.read<FandomProvider>();
-    final res = await provider.simulateSepayWebhook(
-      orderCode: _order!.orderCode,
-      transferAmount: transferAmount,
-      customContent: customContent,
-      gateway: _order!.bankCode,
-    );
-    await _refreshOrder();
-    if (!mounted) return;
-    setState(() {
-      _isSimulating = false;
-      if (res['success'] == true) {
-        final data = res['data'];
-        _feedbackMsg = data is Map<String, dynamic>
-            ? data['message']?.toString()
-            : 'Đã gửi Webhook SePay giả lập.';
-      } else {
-        _feedbackMsg = res['error']?.toString();
-      }
     });
   }
 
@@ -418,8 +386,6 @@ class _SepayCheckoutDialogState extends State<SepayCheckoutDialog> {
 
           const SizedBox(height: 18),
 
-          if (!isPaid) _buildSandboxSimulatorBox(context, order),
-
           if (_feedbackMsg != null) ...[
             const SizedBox(height: 12),
             Container(
@@ -620,98 +586,6 @@ class _SepayCheckoutDialogState extends State<SepayCheckoutDialog> {
                 fontSize: 13,
               ),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSandboxSimulatorBox(
-    BuildContext context,
-    PaymentOrderModel order,
-  ) {
-    final palette = context.palette;
-    final halfAmount = (order.remainingAmountVnd / 2).round();
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: palette.surfaceElevated,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: palette.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.fact_check_outlined,
-                size: 18,
-                color: AppTheme.primary,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Xác nhận chuyển khoản nhanh',
-                  style: TextStyle(
-                    color: palette.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Chọn hình thức xác nhận thanh toán cho đơn hàng hiện tại:',
-            style: TextStyle(color: palette.textSecondary, fontSize: 12),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              ElevatedButton.icon(
-                key: const Key('btn_simulate_full_pay'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.success,
-                  foregroundColor: Colors.white,
-                ),
-                onPressed: _isSimulating
-                    ? null
-                    : () => _runSandboxSimulation(
-                          transferAmount: order.remainingAmountVnd,
-                        ),
-                icon: const Icon(Icons.check_circle_outline, size: 16),
-                label: Text(
-                  'Đã chuyển đủ ${formatVndCurrency(order.remainingAmountVnd)}',
-                ),
-              ),
-              OutlinedButton.icon(
-                key: const Key('btn_simulate_underpay'),
-                onPressed: _isSimulating || halfAmount <= 0
-                    ? null
-                    : () => _runSandboxSimulation(transferAmount: halfAmount),
-                icon: const Icon(Icons.call_split_rounded, size: 16),
-                label: Text(
-                  'Chuyển một phần ${formatVndCurrency(halfAmount)}',
-                ),
-              ),
-              OutlinedButton.icon(
-                key: const Key('btn_simulate_wrong_memo'),
-                onPressed: _isSimulating
-                    ? null
-                    : () => _runSandboxSimulation(
-                          transferAmount: order.remainingAmountVnd,
-                          customContent: 'CHUYEN KHOAN QUEN GHI MA DON',
-                        ),
-                icon: const Icon(Icons.help_outline_rounded, size: 16),
-                label: const Text('Ghi nhầm nội dung chuyển khoản'),
-              ),
-            ],
           ),
         ],
       ),

@@ -114,13 +114,14 @@ async def test_fandom_leaderboard_spending_and_streak_tabs():
             assert order_res.status_code == 201
             order_code = order_res.json()["order_code"]
 
-            sim_res = await client.post(
-                "/api/v1/billing/sepay-simulate",
-                headers=owner_headers,
-                json={"order_code": order_code},
-            )
-            assert sim_res.status_code == 200
-            assert sim_res.json()["reconciliation_status"] == "MATCHED"
+            from app.modules.billing.schemas import SepaySimulateRequest
+            from app.modules.billing.service import BillingService
+
+            async with AsyncSessionLocal() as db:
+                sim_res = await BillingService.simulate_sepay_webhook(
+                    db=db, data=SepaySimulateRequest(order_code=order_code)
+                )
+            assert sim_res.reconciliation_status == "MATCHED"
 
         # 5. fan_whale purchases Tier 2 once (150,000 VND total, streak_count = 1, streak_days = 30)
         whale_order = await client.post(
@@ -131,12 +132,14 @@ async def test_fandom_leaderboard_spending_and_streak_tabs():
         assert whale_order.status_code == 201
         whale_code = whale_order.json()["order_code"]
 
-        sim_whale = await client.post(
-            "/api/v1/billing/sepay-simulate",
-            headers=owner_headers,
-            json={"order_code": whale_code},
-        )
-        assert sim_whale.status_code == 200
+        from app.modules.billing.schemas import SepaySimulateRequest
+        from app.modules.billing.service import BillingService
+
+        async with AsyncSessionLocal() as db:
+            sim_whale = await BillingService.simulate_sepay_webhook(
+                db=db, data=SepaySimulateRequest(order_code=whale_code)
+            )
+        assert sim_whale.reconciliation_status == "MATCHED"
 
         # 6. Fetch Leaderboard as fan_streak
         lb_res = await client.get(

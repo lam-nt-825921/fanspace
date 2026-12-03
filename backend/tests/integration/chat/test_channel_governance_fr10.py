@@ -224,11 +224,14 @@ async def test_fr10_channel_governance_full_lifecycle(
     )
     assert res_order.status_code == 201
     order_code = res_order.json()["order_code"]
-    await async_client.post(
-        "/api/v1/billing/sepay-simulate",
-        headers=owner_headers,
-        json={"order_code": order_code, "transfer_amount": 30000},
-    )
+    from app.modules.billing.schemas import SepaySimulateRequest
+    from app.modules.billing.service import BillingService
+
+    async with AsyncSessionLocal() as db:
+        await BillingService.simulate_sepay_webhook(
+            db=db,
+            data=SepaySimulateRequest(order_code=order_code, transfer_amount=30000),
+        )
 
     # Update channel: remove role restrictions, make it VIP-only with read-only membership_permissions_bitmask (READ_MESSAGES only)
     res_upd_vip = await async_client.put(

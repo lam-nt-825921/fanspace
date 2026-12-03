@@ -118,15 +118,19 @@ async def test_direct_donation_sepay_flow_honors_in_room_and_updates_leaderboard
     async def fake_emit(event: str, data: dict, **kwargs):
         emitted_events.append((event, data))
 
+    from app.modules.billing.schemas import SepaySimulateRequest
+    from app.modules.billing.service import BillingService
+
     with patch("app.main.sio.emit", new=AsyncMock(side_effect=fake_emit)):
-        r_sim = await async_client.post(
-            "/api/v1/billing/sepay-simulate",
-            headers=owner_headers,
-            json={"order_code": order["order_code"], "transfer_amount": 50000},
-        )
-        assert r_sim.status_code == 200, r_sim.text
-        assert r_sim.json()["reconciliation_status"] == "MATCHED"
-        assert r_sim.json()["order_status"] == "PAID"
+        async with AsyncSessionLocal() as db:
+            r_sim = await BillingService.simulate_sepay_webhook(
+                db=db,
+                data=SepaySimulateRequest(
+                    order_code=order["order_code"], transfer_amount=50000
+                ),
+            )
+        assert r_sim.reconciliation_status == "MATCHED"
+        assert r_sim.order_status == "PAID"
 
     # Verify Socket.IO emitted donation_honored and fandom_leaderboard_updated
     event_names = [e[0] for e in emitted_events]
