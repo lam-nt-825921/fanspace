@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     PORT: int = 8000
 
-    SECRET_KEY: str = "fanspace-super-secret-scientific-benchmark-key-change-in-prod"
+    SECRET_KEY: str
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://fanspace:fanspace_password@localhost:5433/fanspace_db"
     DATABASE_POOL_SIZE: int = 15
     DATABASE_MAX_OVERFLOW: int = 5
+
+    @field_validator("SECRET_KEY", "SEPAY_WEBHOOK_SECRET", mode="after")
+    @classmethod
+    def require_non_empty_secret(cls, v: str) -> str:
+        """Rejects empty or whitespace-only security secrets so startup fails fast."""
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("Khóa bí mật bắt buộc phải được cấu hình qua biến môi trường.")
+        return v.strip()
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
@@ -84,12 +92,12 @@ class Settings(BaseSettings):
     PAYOS_CHECKSUM_KEY: str = ""
 
     # SePay Payment Gateway & Webhook Configuration (FR-09)
-    SEPAY_WEBHOOK_SECRET: str = "sepay_fanspace_secret_2026"
+    SEPAY_WEBHOOK_SECRET: str
     SEPAY_PAYMENT_CODE_PREFIX: str = "DH"
     SEPAY_ORDER_TTL_MINUTES: int = 15
     SEPAY_GRACE_PERIOD_MINUTES: int = 5
-    SEPAY_ALLOW_SANDBOX_SIMULATE: bool = True
-    SEPAY_SANDBOX_API_KEY: str = "S8VBIOJLZ237NGR3VAMYD5X51MPSDV2QXABYGUAZHX9ROPLTE7DKQ810Y90FHILP"
+    SEPAY_ALLOW_SANDBOX_SIMULATE: bool = False
+    SEPAY_SANDBOX_API_KEY: str = ""
     SEPAY_SANDBOX_BASE_URL: str = "https://userapi-sandbox.sepay.vn/v2"
     SEPAY_ACCOUNT_ACTIVATION_MODE: str = "sandbox_token"
 
@@ -98,8 +106,8 @@ class Settings(BaseSettings):
     LIVEKIT_API_SECRET: str = ""
 
     # Agora.io RTC Cloud Voice Configuration (FR-11 / UC-06)
-    AGORA_APP_ID: str = "7c34d24553334cf8bdf31c01312df4b8"
-    AGORA_APP_CERTIFICATE: str = "5f6bafea1acc421090235c4381b09924"
+    AGORA_APP_ID: str = ""
+    AGORA_APP_CERTIFICATE: str = ""
     AGORA_TOKEN_TTL_SECONDS: int = 3600
 
     # Google OAuth2 & Frontend Callback Origin

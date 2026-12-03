@@ -919,35 +919,6 @@ class FandomProvider extends ChangeNotifier {
     }
   }
 
-  Future<Map<String, dynamic>> simulateSepayWebhook({
-    required String orderCode,
-    int? transferAmount,
-    String? customContent,
-    String gateway = 'MBBank',
-  }) async {
-    try {
-      final response = await _apiClient.dio.post(
-        '/api/v1/billing/sepay-simulate',
-        data: {
-          'order_code': orderCode,
-          'transfer_amount': ?transferAmount,
-          'custom_content': ?customContent,
-          'gateway': gateway,
-        },
-      );
-      return {
-        'success': true,
-        'data': response.data,
-      };
-    } on DioException catch (e) {
-      final detail =
-          e.response?.data?['detail'] ?? 'Không thể giả lập Webhook SePay.';
-      return {'success': false, 'error': detail.toString()};
-    } catch (e) {
-      return {'success': false, 'error': 'Lỗi kết nối: $e'};
-    }
-  }
-
   Future<FandomLedgerModel?> fetchFandomLedger(
     String identifier, {
     String? statusFilter,
