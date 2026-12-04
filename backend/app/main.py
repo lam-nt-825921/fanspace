@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.core.database import engine, init_db
-from app.core.redis import redis_client
+from app.core.redis import normalize_redis_url, redis_client
 from app.modules.identity.router import auth_router, users_router
 from app.modules.fandom.router import fandom_router
 from app.modules.chat.router import chat_router, messages_router
@@ -49,13 +49,34 @@ tags_metadata = [
     },
 ]
 
-# Initialize Socket.IO Server
-sio = socketio.AsyncServer(
-    async_mode="asgi",
-    cors_allowed_origins="*",
-    logger=settings.DEBUG,
-    engineio_logger=False,
-)
+
+def create_socketio_server(
+    redis_url: str | None = None,
+    use_redis_adapter: bool | None = None,
+    debug: bool | None = None,
+) -> socketio.AsyncServer:
+    """Initializes the Socket.IO AsyncServer with an optional Redis Pub/Sub adapter."""
+    enabled = settings.SOCKETIO_REDIS_ENABLED if use_redis_adapter is None else use_redis_adapter
+    target_redis_url = settings.REDIS_URL if redis_url is None else redis_url
+    client_manager = (
+        socketio.AsyncRedisManager(
+            normalize_redis_url(target_redis_url),
+            channel="fanspace_socketio",
+        )
+        if enabled and target_redis_url
+        else None
+    )
+    return socketio.AsyncServer(
+        async_mode="asgi",
+        client_manager=client_manager,
+        cors_allowed_origins="*",
+        logger=settings.DEBUG if debug is None else debug,
+        engineio_logger=False,
+    )
+
+
+# Initialize Socket.IO Server (with Redis Pub/Sub adapter for horizontal scaling)
+sio = create_socketio_server()
 
 
 @asynccontextmanager

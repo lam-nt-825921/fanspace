@@ -13,6 +13,14 @@ settings = get_settings()
 _redis_client: aioredis.Redis | None = None
 
 
+def normalize_redis_url(redis_url: str) -> str:
+    """Normalizes Heroku Key-Value Store `rediss://` URLs for self-signed TLS certs."""
+    if redis_url.startswith("rediss://") and "ssl_cert_reqs" not in redis_url:
+        separator = "&" if "?" in redis_url else "?"
+        return f"{redis_url}{separator}ssl_cert_reqs=none"
+    return redis_url
+
+
 def get_redis_client() -> aioredis.Redis:
     """Retrieves or initializes the global asynchronous Redis client.
 
@@ -24,10 +32,7 @@ def get_redis_client() -> aioredis.Redis:
     """
     global _redis_client
     if _redis_client is None:
-        redis_url = settings.REDIS_URL
-        if redis_url.startswith("rediss://") and "ssl_cert_reqs" not in redis_url:
-            separator = "&" if "?" in redis_url else "?"
-            redis_url = f"{redis_url}{separator}ssl_cert_reqs=none"
+        redis_url = normalize_redis_url(settings.REDIS_URL)
         _redis_client = aioredis.from_url(
             redis_url,
             decode_responses=True,
