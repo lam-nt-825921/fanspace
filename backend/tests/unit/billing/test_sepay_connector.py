@@ -11,6 +11,7 @@ import uuid
 from unittest.mock import AsyncMock, patch
 import pytest
 
+from app.core.config import get_settings
 from app.modules.billing.sepay_connector import (
     BaseSePayAccountConnector,
     SePayAccountActivationResult,
@@ -24,7 +25,7 @@ from app.modules.billing.sepay_connector import (
 async def test_sepay_sandbox_connector_matched_account():
     """Verifies that an account number matching a SePay Sandbox account is verified and linked."""
     connector = SePaySandboxTokenConnector(
-        api_key="S8VBIOJLZ237NGR3VAMYD5X51MPSDV2QXABYGUAZHX9ROPLTE7DKQ810Y90FHILP"
+        api_key=get_settings().SEPAY_SANDBOX_API_KEY
     )
 
     fandom_id = uuid.uuid4()
@@ -48,7 +49,7 @@ async def test_sepay_sandbox_connector_matched_account():
 async def test_sepay_sandbox_connector_unmatched_simulated_account():
     """Verifies that a bank account not yet in the sandbox registry activates in simulated sandbox mode."""
     connector = SePaySandboxTokenConnector(
-        api_key="S8VBIOJLZ237NGR3VAMYD5X51MPSDV2QXABYGUAZHX9ROPLTE7DKQ810Y90FHILP"
+        api_key=get_settings().SEPAY_SANDBOX_API_KEY
     )
 
     fandom_id = uuid.uuid4()
