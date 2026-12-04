@@ -1,9 +1,12 @@
 /// Dual-tab Fandom Membership Leaderboard view (Top Spending & Top Renewal Streak).
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/realtime/socket_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../models/fandom_model.dart';
 import '../../../providers/fandom_provider.dart';
@@ -28,16 +31,36 @@ class WorkspaceLeaderboardView extends StatefulWidget {
 class _WorkspaceLeaderboardViewState extends State<WorkspaceLeaderboardView> {
   FandomLeaderboardModel? _leaderboard;
   bool _isLoading = true;
+  StreamSubscription<Map<String, dynamic>>? _leaderboardSocketSub;
 
   @override
   void initState() {
     super.initState();
+    _leaderboardSocketSub =
+        SocketService.instance.onLeaderboardUpdated.listen((payload) {
+      if (!mounted) return;
+      if (payload['fandom_id']?.toString() != widget.fandom.id) return;
+      try {
+        final updated = FandomLeaderboardModel.fromJson(payload);
+        setState(() {
+          _leaderboard = updated;
+          _isLoading = false;
+        });
+      } catch (_) {}
+    });
+
     if (widget.initialLeaderboard != null) {
       _leaderboard = widget.initialLeaderboard;
       _isLoading = false;
     } else {
       _loadLeaderboard();
     }
+  }
+
+  @override
+  void dispose() {
+    _leaderboardSocketSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadLeaderboard() async {

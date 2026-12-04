@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../../core/realtime/socket_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/fandom_model.dart';
 import '../../providers/fandom_provider.dart';
@@ -37,9 +38,16 @@ class _SepayCheckoutDialogState extends State<SepayCheckoutDialog> {
   Timer? _countdownTimer;
   Duration _remainingTtl = const Duration(minutes: 15);
 
+  StreamSubscription<Map<String, dynamic>>? _rolesSocketSub;
+  StreamSubscription<Map<String, dynamic>>? _donationSocketSub;
+
   @override
   void initState() {
     super.initState();
+    _rolesSocketSub = SocketService.instance.onRolesUpdated.listen(_onPaymentEvent);
+    _donationSocketSub =
+        SocketService.instance.onDonationHonored.listen(_onPaymentEvent);
+
     if (widget.initialOrder != null) {
       _order = widget.initialOrder;
       _isLoading = false;
@@ -50,8 +58,18 @@ class _SepayCheckoutDialogState extends State<SepayCheckoutDialog> {
     }
   }
 
+  void _onPaymentEvent(Map<String, dynamic> payload) {
+    if (!mounted || _order == null || _order!.isCompleted) return;
+    final eventOrderCode = payload['order_code']?.toString();
+    if (eventOrderCode == null || eventOrderCode == _order!.orderCode) {
+      _refreshOrder();
+    }
+  }
+
   @override
   void dispose() {
+    _rolesSocketSub?.cancel();
+    _donationSocketSub?.cancel();
     _pollTimer?.cancel();
     _countdownTimer?.cancel();
     super.dispose();
@@ -91,9 +109,12 @@ class _SepayCheckoutDialogState extends State<SepayCheckoutDialog> {
     });
 
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+    // Fallback polling only when Socket.IO is disconnected
+    _pollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!mounted || _order == null || _order!.isCompleted) return;
-      _refreshOrder();
+      if (!SocketService.instance.isConnected) {
+        _refreshOrder();
+      }
     });
   }
 

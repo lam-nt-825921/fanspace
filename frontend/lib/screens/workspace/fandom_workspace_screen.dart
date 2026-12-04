@@ -10,10 +10,12 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/api/api_client.dart';
+import '../../core/realtime/socket_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/channel_model.dart';
 import '../../models/fandom_model.dart';
 import '../../models/message_model.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/fandom_provider.dart';
 import '../../widgets/theme/theme_toggle_button.dart';
 import 'dialogs/channel_form_dialog.dart';
@@ -72,6 +74,7 @@ class FandomWorkspaceScreen extends StatefulWidget {
 
 class _FandomWorkspaceScreenState extends State<FandomWorkspaceScreen> {
   final ApiClient _api = ApiClient();
+  final SocketService _socket = SocketService.instance;
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _messageScrollController = ScrollController();
 
@@ -95,10 +98,12 @@ class _FandomWorkspaceScreenState extends State<FandomWorkspaceScreen> {
   final Set<String> _collapsedThreadIds = {};
   MessageModel? _replyingToMessage;
   Timer? _pollingTimer;
+  final List<StreamSubscription<Map<String, dynamic>>> _socketSubs = [];
 
   @override
   void initState() {
     super.initState();
+    _bindSocketEvents();
     if (widget.initialEmojis != null) {
       _fandomEmojis = List<FandomEmojiModel>.from(widget.initialEmojis!);
     }
@@ -116,9 +121,72 @@ class _FandomWorkspaceScreenState extends State<FandomWorkspaceScreen> {
     }
   }
 
+  void _bindSocketEvents() {
+    _socketSubs.addAll([
+      _socket.onNewMessage.listen((payload) {
+        if (!mounted) return;
+        try {
+          final incoming = MessageModel.fromJson(payload);
+          final list = _messagesByChannel[incoming.channelId] ?? [];
+          if (list.any((m) => m.id == incoming.id)) return;
+          setState(() {
+            _messagesByChannel[incoming.channelId] = [...list, incoming];
+          });
+          if (_selectedChannel?.id == incoming.channelId) {
+            _scrollToBottom();
+          }
+        } catch (_) {}
+      }),
+      _socket.onMessageUpdated.listen(_applySocketMessagePatch),
+      _socket.onMessageRecalled.listen(_applySocketMessagePatch),
+      _socket.onMessageReactionUpdated.listen(_applySocketMessagePatch),
+      _socket.onMessagePinned.listen(_applySocketMessagePatch),
+      _socket.onDonationHonored.listen((payload) {
+        if (!mounted || _fandom == null) return;
+        if (payload['fandom_id']?.toString() != _fandom!.id) return;
+        final donor = payload['donor_display_name']?.toString() ?? 'Thành viên';
+        final amount = payload['amount_vnd'] ?? 0;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('🎉 $donor vừa ủng hộ $amountđ cho Fandom!'),
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }),
+    ]);
+  }
+
+  void _applySocketMessagePatch(Map<String, dynamic> payload) {
+    if (!mounted) return;
+    try {
+      final updated = MessageModel.fromJson(payload);
+      final list = _messagesByChannel[updated.channelId];
+      if (list == null) return;
+      final idx = list.indexWhere((m) => m.id == updated.id);
+      if (idx == -1) return;
+      setState(() {
+        final copy = List<MessageModel>.from(list);
+        copy[idx] = updated;
+        _messagesByChannel[updated.channelId] = copy;
+      });
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     _pollingTimer?.cancel();
+    for (final sub in _socketSubs) {
+      sub.cancel();
+    }
+    _socketSubs.clear();
+    if (widget.initialFandom == null) {
+      if (_selectedChannel != null) {
+        _socket.leaveChannel(_selectedChannel!.id);
+      }
+      if (_fandom != null) {
+        _socket.leaveFandom(_fandom!.id);
+      }
+    }
     _messageController.dispose();
     _messageScrollController.dispose();
     super.dispose();
@@ -172,6 +240,13 @@ class _FandomWorkspaceScreenState extends State<FandomWorkspaceScreen> {
         }
         _isLoading = false;
       });
+      if (widget.initialFandom == null) {
+        _socket.connect().then((_) {
+          if (mounted) {
+            _socket.joinFandom(fandom.id);
+          }
+        });
+      }
     } on DioException catch (e) {
       if (!mounted) return;
       final detail = e.response?.data is Map
@@ -200,14 +275,24 @@ class _FandomWorkspaceScreenState extends State<FandomWorkspaceScreen> {
     });
 
     _pollingTimer?.cancel();
+    if (widget.initialFandom == null) {
+      String? currentUserId;
+      try {
+        currentUserId = context.read<AuthProvider>().currentUser?.id;
+      } catch (_) {}
+      _socket.joinChannel(channel.id, userId: currentUserId);
+    }
+
     if (channel.type == 'TEXT') {
       if (widget.initialFandom == null &&
           !_messagesByChannel.containsKey(channel.id)) {
         _fetchChannelMessages(channel.id, refresh: true);
       }
       if (widget.initialFandom == null) {
-        _pollingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+        // Fallback polling only when Socket.IO is temporarily disconnected
+        _pollingTimer = Timer.periodic(const Duration(seconds: 15), (_) {
           if (mounted &&
+              !_socket.isConnected &&
               _activeSection == WorkspaceSection.channel &&
               _selectedChannel?.id == channel.id &&
               !_isSendingMessage) {
