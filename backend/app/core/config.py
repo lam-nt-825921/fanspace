@@ -86,6 +86,7 @@ class Settings(BaseSettings):
         return v
 
     REDIS_URL: str = "redis://localhost:6379/0"
+    SOCKETIO_REDIS_ENABLED: bool = True
 
     PAYOS_CLIENT_ID: str = ""
     PAYOS_API_KEY: str = ""
