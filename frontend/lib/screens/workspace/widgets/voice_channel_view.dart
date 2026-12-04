@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/api/api_client.dart';
+import '../../../core/realtime/socket_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/voice/agora_voice_client.dart';
 import '../../../models/channel_model.dart';
@@ -46,6 +47,7 @@ class _VoiceChannelViewState extends State<VoiceChannelView> {
   final Set<int> _localMutedUsers = {};
   String? _previousRole;
   bool? _previousServerMute;
+  StreamSubscription<Map<String, dynamic>>? _voiceSocketSub;
 
   @override
   void initState() {
@@ -54,8 +56,15 @@ class _VoiceChannelViewState extends State<VoiceChannelView> {
     _isConnected = widget.initialConnected;
     if (widget.initialRoomState == null) {
       _fetchRoomState();
-      _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-        if (mounted) {
+      _voiceSocketSub = SocketService.instance.onVoiceStateUpdated.listen((data) {
+        if (!mounted) return;
+        if (data['channel_id']?.toString() == widget.channel.id) {
+          _fetchRoomState();
+        }
+      });
+      // Fallback polling only when Socket.IO is temporarily disconnected
+      _pollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+        if (mounted && !SocketService.instance.isConnected) {
           _fetchRoomState();
         }
       });
@@ -77,6 +86,7 @@ class _VoiceChannelViewState extends State<VoiceChannelView> {
 
   @override
   void dispose() {
+    _voiceSocketSub?.cancel();
     _pollTimer?.cancel();
     AgoraVoiceClient.instance.leaveVoiceRoom();
     super.dispose();
