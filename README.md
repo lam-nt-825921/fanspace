@@ -73,17 +73,26 @@ cd backend
 .venv/bin/pytest tests/integration -q
 ```
 
-### Kiểm thử tải & độ trễ (`K6` và `Artillery`)
+### Kiểm thử tải & độ trễ (`K6`, `Artillery` và E2E Socket.IO)
+Các khóa bí mật (`SECRET_KEY`, `SEPAY_WEBHOOK_SECRET`) được đọc trực tiếp từ `backend/.env` và xuất tạm ra `.benchmark.env` (cả hai đều nằm trong `.gitignore`):
+
 ```bash
+# Bước 0: Khởi tạo dữ liệu mẫu & nạp biến môi trường từ .benchmark.env
+PYTHONPATH=backend backend/.venv/bin/python benchmarks/seed_benchmark_fixture.py
+set -a && source .benchmark.env && set +a
+
 # 1. API không gian cộng đồng 200 RPS (p95 < 200ms)
-BASE_URL=http://localhost:8000 k6 run benchmarks/k6/api_200rps.js
+k6 run benchmarks/k6/api_200rps.js
 
-# 2. 1000 VU kiểm tra phân quyền bitmask trên Redis (< 1s)
-BASE_URL=http://localhost:8000 FANDOM_ID=<id> MEMBER_TOKEN=<jwt> k6 run benchmarks/k6/rbac_1000vu.js
+# 2. 1000 VU đọc phân quyền bitmask trên Redis + sửa vai trò đồng thời & đo lan truyền (< 1s)
+k6 run benchmarks/k6/rbac_1000vu.js
 
-# 3. Độ trễ bảng xếp hạng vinh danh 200 RPS (p95 < 500ms)
-BASE_URL=http://localhost:8000 FANDOM_ID=<id> k6 run benchmarks/k6/sepay_leaderboard_latency.js
+# 3. Tải đọc bảng xếp hạng 200 RPS + đối soát SePay Webhook ký HMAC-SHA256 (p95 < 500ms)
+k6 run benchmarks/k6/sepay_leaderboard_latency.js
 
-# 4. Socket.IO kênh trò chuyện văn bản 200 RPS (p95 < 150ms)
-FANDOM_ID=<id> CHANNEL_ID=<id> artillery run benchmarks/artillery/chat_socket_200rps.yml
+# 4. Kênh trò chuyện thực tế (POST /messages + Socket.IO room) 200 RPS (p95 <= 150ms)
+npx artillery run benchmarks/artillery/chat_socket_200rps.yml
+
+# 5. Đo độ trễ đầu-cuối (E2E) từ REST/Webhook sang khách Socket.IO (chat < 150ms, vinh danh < 500ms)
+PYTHONPATH=backend backend/.venv/bin/python benchmarks/measure_e2e_socket_latency.py
 ```

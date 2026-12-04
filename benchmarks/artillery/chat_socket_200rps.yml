@@ -1,9 +1,12 @@
-# Artillery Socket.IO Load Test - Tiêu chí 1.5 (4):
-# Kênh trò chuyện văn bản 200 RPS (p95 < 150ms) và duy trì 1000 kết nối đồng thời.
-# Chạy:
-#   artillery run benchmarks/artillery/chat_socket_200rps.yml
+# Artillery Chat & Socket.IO Load Test - Tiêu chí 1.5 (4):
+# Kết hợp đồng thời người nghe đăng ký phòng Socket.IO (`channel:*`, `fandom:*`)
+# và luồng gửi tin nhắn văn bản thực tế (`POST /api/v1/channels/{id}/messages` -> phát `new_message` qua Socket.IO) ở mức tải 200 RPS (p95 <= 150ms).
+#
+# Tất cả định danh & JWT lấy từ biến môi trường / `.benchmark.env` (gitignored):
+#   set -a && source .benchmark.env && set +a
+#   npx artillery run benchmarks/artillery/chat_socket_200rps.yml
 config:
-  target: "http://localhost:8000"
+  target: "{{ $processEnvironment.BASE_URL }}"
   engines:
     socketio-v3:
       path: "/socket.io"
@@ -13,16 +16,31 @@ config:
       duration: 30
       arrivalRate: 50
       rampTo: 200
-    - name: "Sustained 200 RPS chat traffic"
+    - name: "Sustained 200 RPS real-time chat traffic"
       duration: 30
       arrivalRate: 200
   ensure:
     thresholds:
+      - http.response_time.p95: 150
       - socketio.response_time.p95: 150
 
 scenarios:
-  - name: "Join fandom & channel rooms and exchange typing/chat events"
+  - name: "Send real text messages via REST -> broadcast over Socket.IO"
+    weight: 7
+    flow:
+      - post:
+          url: "/api/v1/channels/{{ $processEnvironment.CHANNEL_ID }}/messages"
+          headers:
+            Authorization: "Bearer {{ $processEnvironment.MEMBER_TOKEN }}"
+            Content-Type: "application/json"
+          json:
+            content: "Tin nhắn kiểm thử tải thời gian thực FanSpace"
+          expect:
+            - statusCode: 201
+
+  - name: "Subscribe Socket.IO fandom & channel rooms and exchange typing events"
     engine: socketio-v3
+    weight: 3
     flow:
       - emit:
           channel: "join_fandom"
@@ -37,7 +55,13 @@ scenarios:
           channel: "typing_start"
           data:
             channel_id: "{{ $processEnvironment.CHANNEL_ID }}"
+            display_name: "Benchmark Fan"
       - think: 1
+      - emit:
+          channel: "typing_stop"
+          data:
+            channel_id: "{{ $processEnvironment.CHANNEL_ID }}"
+            display_name: "Benchmark Fan"
       - emit:
           channel: "leave_channel"
           data:
