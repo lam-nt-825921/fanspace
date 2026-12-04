@@ -204,6 +204,7 @@ async def init_db() -> None:
         await conn.execute(
             text("ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS target_channel_id UUID NULL;")
         )
-
-
-
+        # Cleanup legacy internal-coin wallet artifacts (replaced by direct SePay VND payments)
+        await conn.execute(text("DROP TABLE IF EXISTS wallets;"))
+        await conn.execute(text("ALTER TABLE fandoms DROP COLUMN IF EXISTS allow_coins_payment;"))
+        await conn.execute(text("ALTER TABLE roles DROP COLUMN IF EXISTS price_coins;"))

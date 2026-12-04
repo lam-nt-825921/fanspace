@@ -199,7 +199,6 @@ class UserOut(BaseModel):
     avatar_url: str | None = Field(None, description="Đường dẫn ảnh đại diện")
     banner_url: str | None = Field(None, description="Đường dẫn ảnh bìa cá nhân")
     bio: str | None = Field(None, description="Tiểu sử tóm tắt")
-    coin_balance: int = Field(default=0, description="Số dư xu trong ví (khởi tạo bằng 0)")
     is_email_verified: bool = Field(default=False, description="Trạng thái đã xác thực email hay chưa")
     system_role: str = Field(default="USER", description="Vai trò hệ thống: USER, SYSTEM_MODERATOR, SYSTEM_ADMIN")
     has_password: bool = Field(default=True, description="True nếu tài khoản đã thiết lập mật khẩu")

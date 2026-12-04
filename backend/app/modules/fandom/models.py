@@ -27,7 +27,6 @@ class Fandom(Base):
     admission_mode: Mapped[str] = mapped_column(String(20), default="OPEN", nullable=False)
     rules_tos: Mapped[str | None] = mapped_column(Text, nullable=True)
     member_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    allow_coins_payment: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     allow_direct_qr: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False

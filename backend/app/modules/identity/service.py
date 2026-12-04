@@ -32,7 +32,6 @@ from app.core.security import (
 from app.core.client_detector import ClientInfo
 from app.core.rate_limiter import RateLimiter
 from app.modules.identity.models import User, UserSession, SystemRole
-from app.modules.billing.models import Wallet
 from app.modules.identity.schemas import (
     UserRegister,
     UserLogin,
@@ -230,7 +229,7 @@ class IdentityService:
                 detail="Email hoặc Tên tài khoản (username) đã được sử dụng.",
             )
 
-        # 4. Provision verified User & 0-balance Wallet in PostgreSQL
+        # 4. Provision verified User in PostgreSQL
         user = User(
             email=clean_email,
             username=username,
@@ -242,9 +241,6 @@ class IdentityService:
         )
         db.add(user)
         await db.flush()
-
-        wallet = Wallet(user_id=user.id, coin_balance=0)
-        db.add(wallet)
 
         # 5. Enforce single active session per platform & issue JWT tokens
         platform = staged.get("platform") or "WEB"
@@ -276,7 +272,7 @@ class IdentityService:
         )
         db.add(session)
         await db.commit()
-        await db.refresh(user, ["wallet"])
+        await db.refresh(user)
 
         # 6. Delete staged keys from Redis immediately
         await redis.delete(pending_email_key)
@@ -325,7 +321,6 @@ class IdentityService:
         query = (
             select(User)
             .where(User.email == clean_email, User.is_active == True)
-            .options(selectinload(User.wallet))
         )
         result = await db.execute(query)
         user = result.scalar_one_or_none()
@@ -384,7 +379,7 @@ class IdentityService:
         )
         db.add(session)
         await db.commit()
-        await db.refresh(user, ["wallet"])
+        await db.refresh(user)
 
         tokens = Token(
             access_token=access_token,
@@ -506,7 +501,7 @@ class IdentityService:
             user.avatar_url = avatar_url
 
         await db.commit()
-        await db.refresh(user, ["wallet"])
+        await db.refresh(user)
         return user
 
     @classmethod
@@ -545,7 +540,6 @@ class IdentityService:
         query = (
             select(User)
             .where(User.google_id == google_sub, User.is_active == True)
-            .options(selectinload(User.wallet))
         )
         result = await db.execute(query)
         user = result.scalar_one_or_none()
@@ -555,8 +549,7 @@ class IdentityService:
             query = (
                 select(User)
                 .where(User.email == google_email, User.is_active == True)
-                .options(selectinload(User.wallet))
-            )
+                )
             result = await db.execute(query)
             user = result.scalar_one_or_none()
             if user:
@@ -611,9 +604,6 @@ class IdentityService:
             db.add(user)
             await db.flush()
 
-            wallet = Wallet(user_id=user.id, coin_balance=0)
-            db.add(wallet)
-
         # 4. Enforce single platform session
         await cls.enforce_single_platform_session(db, user.id, client_info.platform)
 
@@ -644,7 +634,7 @@ class IdentityService:
         )
         db.add(session)
         await db.commit()
-        await db.refresh(user, ["wallet"])
+        await db.refresh(user)
 
         tokens = Token(
             access_token=access_token,
@@ -991,7 +981,6 @@ async def get_current_user_and_session(
     query = (
         select(User)
         .where(User.id == user_id, User.is_active == True)
-        .options(selectinload(User.wallet))
     )
     result = await db.execute(query)
     user = result.scalar_one_or_none()

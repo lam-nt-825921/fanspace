@@ -1,7 +1,6 @@
 # Expose all models for SQLAlchemy Base.metadata
 from app.modules.identity.models import User, UserSession, SystemRole, PlatformType
 from app.modules.billing.models import (
-    Wallet,
     FandomBankAccount,
     PaymentOrder,
     PaymentTransaction,
@@ -21,7 +20,6 @@ __all__ = [
     "UserSession",
     "SystemRole",
     "PlatformType",
-    "Wallet",
     "FandomBankAccount",
     "PaymentOrder",
     "PaymentTransaction",

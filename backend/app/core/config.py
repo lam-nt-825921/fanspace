@@ -26,12 +26,6 @@ class Settings(BaseSettings):
         DATABASE_POOL_SIZE (int): Maximum persistent connections in the engine pool.
         DATABASE_MAX_OVERFLOW (int): Additional connections allowed beyond pool size.
         REDIS_URL (str): Connection URI for Redis.
-        PAYOS_CLIENT_ID (str): Client ID for PayOS payment gateway.
-        PAYOS_API_KEY (str): API key for PayOS.
-        PAYOS_CHECKSUM_KEY (str): Checksum signing key for PayOS.
-        LIVEKIT_URL (str): Host URL for LiveKit WebRTC server.
-        LIVEKIT_API_KEY (str): LiveKit API authentication key.
-        LIVEKIT_API_SECRET (str): LiveKit API secret.
         GOOGLE_CLIENT_ID (str): Google OAuth2 Web Client ID.
         GOOGLE_CLIENT_SECRET (str): Google OAuth2 Web Client Secret.
         GOOGLE_REDIRECT_URI (str): OAuth2 callback URL.
@@ -88,10 +82,6 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     SOCKETIO_REDIS_ENABLED: bool = True
 
-    PAYOS_CLIENT_ID: str = ""
-    PAYOS_API_KEY: str = ""
-    PAYOS_CHECKSUM_KEY: str = ""
-
     # SePay Payment Gateway & Webhook Configuration (FR-09)
     SEPAY_WEBHOOK_SECRET: str
     SEPAY_PAYMENT_CODE_PREFIX: str = "DH"
@@ -101,10 +91,6 @@ class Settings(BaseSettings):
     SEPAY_SANDBOX_API_KEY: str = ""
     SEPAY_SANDBOX_BASE_URL: str = "https://userapi-sandbox.sepay.vn/v2"
     SEPAY_ACCOUNT_ACTIVATION_MODE: str = "sandbox_token"
-
-    LIVEKIT_URL: str = ""
-    LIVEKIT_API_KEY: str = ""
-    LIVEKIT_API_SECRET: str = ""
 
     # Agora.io RTC Cloud Voice Configuration (FR-11 / UC-06)
     AGORA_APP_ID: str = ""

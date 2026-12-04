@@ -80,7 +80,7 @@ async def test_register_staged_and_verified_minimal_fields(mock_smtp_send):
         assert v_data["user"]["email"] == email
         assert v_data["user"]["username"] == username
         assert v_data["user"]["display_name"] == "Người Dùng Hợp Lệ"
-        assert v_data["user"]["coin_balance"] == 0
+        assert "coin_balance" not in v_data["user"]
         assert v_data["user"]["is_email_verified"] is True
         assert v_data["user"]["has_password"] is True
         assert v_data["user"]["is_google_linked"] is False

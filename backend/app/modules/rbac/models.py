@@ -157,7 +157,6 @@ class Role(Base):
     is_membership_tier: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     tier_level: Mapped[int | None] = mapped_column(Integer, nullable=True)
     icon_url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    price_coins: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     price_fiat_vnd: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     duration_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

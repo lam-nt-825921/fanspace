@@ -71,7 +71,7 @@ async def test_auth_register_and_login():
         assert me_res.status_code == 200
         me_data = me_res.json()
         assert me_data["username"] == username
-        assert me_data["coin_balance"] == 0  # No free money: real balance starts at 0
+        assert "coin_balance" not in me_data
 
 
 @pytest.mark.asyncio
