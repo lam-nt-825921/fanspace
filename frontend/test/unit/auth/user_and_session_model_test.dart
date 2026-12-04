@@ -15,7 +15,6 @@ void main() {
         'display_name': 'Super Fan',
         'avatar_url': 'https://example.com/avatar.jpg',
         'bio': 'Passionate fandom supporter',
-        'coin_balance': 0,
         'is_email_verified': true,
         'system_role': 'SYSTEM_ADMIN',
         'has_password': true,
@@ -26,7 +25,6 @@ void main() {
       expect(user.email, 'user@fanspace.vn');
       expect(user.username, 'fan_master');
       expect(user.displayName, 'Super Fan');
-      expect(user.coinBalance, 0);
       expect(user.isEmailVerified, isTrue);
       expect(user.isAdmin, isTrue);
       expect(user.isModerator, isTrue);

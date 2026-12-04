@@ -58,7 +58,6 @@ class User(Base):
         deleted_at (datetime | None): Timestamp when account deletion was executed.
         created_at (datetime): Account creation timestamp.
         updated_at (datetime): Timestamp of last record update.
-        wallet (Wallet): One-to-one relationship to User's financial wallet.
         sessions (list[UserSession]): One-to-many active and historical device sessions.
         fandoms_owned (list[Fandom]): Fandom communities created and owned by this user.
         fandom_memberships (list[FandomMember]): Memberships in fandom communities.
@@ -97,7 +96,6 @@ class User(Base):
     )
 
     # Relationships
-    wallet = relationship("Wallet", back_populates="user", uselist=False, cascade="all, delete-orphan")
     sessions = relationship("UserSession", back_populates="user", cascade="all, delete-orphan")
     fandoms_owned = relationship("Fandom", back_populates="owner")
     fandom_memberships = relationship("FandomMember", back_populates="user")

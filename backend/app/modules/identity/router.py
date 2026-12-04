@@ -75,7 +75,6 @@ def to_user_out(user: User) -> UserOut:
         avatar_url=user.avatar_url,
         banner_url=user.banner_url,
         bio=user.bio,
-        coin_balance=user.wallet.coin_balance if user.wallet else 0,
         is_email_verified=user.is_email_verified,
         system_role=user.system_role,
         has_password=bool(user.password_hash),

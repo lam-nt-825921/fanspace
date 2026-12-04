@@ -6,7 +6,6 @@ class UserModel {
   final String? avatarUrl;
   final String? bannerUrl;
   final String? bio;
-  final int coinBalance;
   final bool isEmailVerified;
   final String systemRole;
   final bool hasPassword;
@@ -21,7 +20,6 @@ class UserModel {
     this.avatarUrl,
     this.bannerUrl,
     this.bio,
-    this.coinBalance = 0,
     this.isEmailVerified = false,
     this.systemRole = 'USER',
     this.hasPassword = true,
@@ -41,7 +39,6 @@ class UserModel {
       avatarUrl: json['avatar_url'],
       bannerUrl: json['banner_url'],
       bio: json['bio'],
-      coinBalance: json['coin_balance'] ?? 0,
       isEmailVerified: json['is_email_verified'] ?? false,
       systemRole: json['system_role'] ?? 'USER',
       hasPassword: json['has_password'] ?? true,
@@ -59,7 +56,6 @@ class UserModel {
       'avatar_url': avatarUrl,
       'banner_url': bannerUrl,
       'bio': bio,
-      'coin_balance': coinBalance,
       'is_email_verified': isEmailVerified,
       'system_role': systemRole,
       'has_password': hasPassword,
@@ -73,7 +69,6 @@ class UserModel {
     String? avatarUrl,
     String? bannerUrl,
     String? bio,
-    int? coinBalance,
     bool? isEmailVerified,
     String? systemRole,
     bool? hasPassword,
@@ -87,7 +82,6 @@ class UserModel {
       avatarUrl: avatarUrl ?? this.avatarUrl,
       bannerUrl: bannerUrl ?? this.bannerUrl,
       bio: bio ?? this.bio,
-      coinBalance: coinBalance ?? this.coinBalance,
       isEmailVerified: isEmailVerified ?? this.isEmailVerified,
       systemRole: systemRole ?? this.systemRole,
       hasPassword: hasPassword ?? this.hasPassword,
