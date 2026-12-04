@@ -77,3 +77,63 @@ async def test_public_sepay_simulate_endpoint_is_removed():
             json={"order_code": "DH12345678", "transfer_amount": 50000},
         )
         assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "public_secret",
+    [
+        "sepay_fanspace_secret_2026",
+        "change-me-sepay-webhook-secret",
+    ],
+)
+async def test_forged_webhook_using_public_github_secrets_is_rejected(
+    public_secret: str,
+):
+    """Forged webhooks signed with leaked/example GitHub secrets must fail with 401."""
+    import json
+    from app.core.config import get_settings
+    from app.modules.billing.reconciliation import compute_sepay_hmac_signature
+
+    active_secret = get_settings().SEPAY_WEBHOOK_SECRET
+    assert active_secret != public_secret, (
+        "Môi trường chạy test không được dùng lại khóa công khai trên GitHub."
+    )
+
+    payload = {
+        "id": 987654321,
+        "gateway": "MBBank",
+        "transactionDate": "2026-12-04 13:30:00",
+        "accountNumber": "0988777666",
+        "code": "DH99998888",
+        "content": "CHUYEN TIEN DH99998888",
+        "transferType": "in",
+        "transferAmount": 100000,
+    }
+    raw_body = json.dumps(payload).encode("utf-8")
+    forged_sig = compute_sepay_hmac_signature(raw_body, public_secret)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # 1. Forged HMAC-SHA256 signature using public GitHub string -> 401
+        res_hmac = await client.post(
+            "/api/v1/billing/sepay-webhook",
+            content=raw_body,
+            headers={
+                "Content-Type": "application/json",
+                "X-SePay-Signature": forged_sig,
+            },
+        )
+        assert res_hmac.status_code == 401
+
+        # 2. Forged Authorization: Apikey header using public GitHub string -> 401
+        res_apikey = await client.post(
+            "/api/v1/billing/sepay-webhook",
+            content=raw_body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Apikey {public_secret}",
+            },
+        )
+        assert res_apikey.status_code == 401
