@@ -63,11 +63,14 @@ settings = get_settings()
 
 
 async def _emit_billing_event(**payload: object) -> None:
-    """Broadcasts real-time role/payment updates over Socket.IO without failing the DB flow."""
+    """Broadcasts real-time role/payment updates scoped to the target fandom Socket.IO room."""
+    fandom_id = payload.get("fandom_id")
+    if not fandom_id:
+        return
     try:
         from app.main import sio
 
-        await sio.emit("fandom_roles_updated", payload)
+        await sio.emit("fandom_roles_updated", payload, room=f"fandom:{fandom_id}")
     except Exception:
         pass
 
